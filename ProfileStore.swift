@@ -98,6 +98,14 @@ final class ProfileStore {
             let mode: EncodeMode
             var detail: String
             switch e.mode {
+            case "xPost":
+                try require(definition.maxHeight == 1280 && definition.frameRate == 30,
+                            "\(definition.id): xPost requires maxHeight 1280 and frameRate 30.")
+                try require(e.crf == nil && e.maxBytes == nil && e.maxVideoBitrate == nil && e.audioBitrate == nil &&
+                            e.preset == nil && e.statsMode == nil && e.dither == nil && e.quality == nil,
+                            "\(definition.id): xPost uses fixed encoding settings.")
+                mode = .xPost
+                detail = "Up to 720p · 30 fps · 5 Mbit/s"
             case "quality":
                 if let fps = definition.frameRate { try require((1...120).contains(fps), "\(definition.id): frameRate must be 1–120.") }
                 guard let audioBitrate = e.audioBitrate, (16_000...512_000).contains(audioBitrate) else {
@@ -156,7 +164,7 @@ final class ProfileStore {
                 mode = .gifski(quality: quality)
                 detail = "gifski quality \(quality) · up to \(definition.maxHeight)p / \(fps) fps"
             default:
-                throw EncodeError.message("\(definition.id): mode must be quality, sizeTarget, gif, or gifski.")
+                throw EncodeError.message("\(definition.id): mode must be quality, sizeTarget, xPost, gif, or gifski.")
             }
             return EncodeProfile(id: definition.id, title: definition.title, detail: detail,
                                  height: definition.maxHeight, frameRate: definition.frameRate, mode: mode)

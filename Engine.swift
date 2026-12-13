@@ -13,6 +13,7 @@ enum EncodeResources {
 }
 
 enum EncodeMode: Equatable {
+    case xPost
     case quality(crf: Int, preset: String, audioBitrate: Int)
     case sizeTarget(maxBytes: Int64, maxVideoBitrate: Int?, preset: String, audioBitrate: Int)
     case gif(statsMode: String, dither: String)
@@ -20,7 +21,7 @@ enum EncodeMode: Equatable {
 
     var fileExtension: String {
         switch self {
-        case .quality, .sizeTarget: return "mp4"
+        case .quality, .sizeTarget, .xPost: return "mp4"
         case .gif, .gifski: return "gif"
         }
     }
@@ -28,6 +29,7 @@ enum EncodeMode: Equatable {
     var symbol: String {
         switch self {
         case .quality: return "film"
+        case .xPost: return "square.and.arrow.up"
         case .sizeTarget: return "bubble.left.and.bubble.right"
         case .gif, .gifski: return "photo.on.rectangle.angled"
         }
@@ -55,12 +57,14 @@ struct EncodeProfile: Identifiable {
     var audioBitrate: Int {
         switch mode {
         case .quality(_, _, let rate), .sizeTarget(_, _, _, let rate): return rate
+        case .xPost: return 192_000
         case .gif, .gifski: return 0
         }
     }
     var preset: String {
         switch mode {
         case .quality(_, let preset, _), .sizeTarget(_, _, let preset, _): return preset
+        case .xPost: return "slow"
         case .gif, .gifski: return ""
         }
     }
@@ -319,7 +323,7 @@ final class Encoder {
                 progress: @escaping (String, Double) -> Void) throws -> URL {
         try withWorkspace(destination: destination, input: input, suffix: profile.id, fileExtension: profile.fileExtension) { work, output in
             switch profile.mode {
-            case .quality, .sizeTarget:
+            case .quality, .sizeTarget, .xPost:
                 try encodeVideo(input, profile: profile, work: work, output: output, progress: progress)
             case .gif(let statsMode, let dither):
                 try encodeGIF(input, profile: profile, statsMode: statsMode, dither: dither, work: work, output: output, progress: progress)
@@ -477,6 +481,9 @@ final class Encoder {
         progress("Inspecting video", 0)
         let info = try probeVideo(input, work: work)
         let duration = info.duration
+        if profile.mode == .xPost && duration < 0.5 {
+            throw EncodeError.message("X posts need at least half a second of video.")
+        }
         let hasAudio = info.hasAudio
         let audioRate = hasAudio ? profile.audioBitrate : 0
         let maximumRate = profile.videoBitrateCeiling ?? 4_000_000
@@ -490,7 +497,11 @@ final class Encoder {
         }
         // Scale the display aspect ratio (including anamorphic sources), round to
         // even dimensions, and never increase the source's display height.
-        let filter = "scale=w='trunc(min(\(profile.height),ih)*dar/2)*2':h='trunc(min(\(profile.height),ih)/2)*2':flags=lanczos,setsar=1"
+        // Fit landscape and portrait posts within 1280 × 720 or 720 × 1280.
+        let height = profile.mode == .xPost
+            ? "min(ih,min(720/min(1,dar),\(profile.height)/max(1,dar)))"
+            : "min(\(profile.height),ih)"
+        let filter = "scale=w='trunc(\(height)*dar/2)*2':h='trunc(\(height)/2)*2':flags=lanczos,setsar=1"
             + (profile.frameRate.map { ",fps=\($0)" } ?? "")
         let audio = hasAudio ? ["-map", "0:a:0", "-c:a", "aac", "-b:a", String(profile.audioBitrate), "-ac", "2"] : ["-an"]
         for attempt in 1...(profile.byteLimit == nil ? 1 : 2) {
@@ -511,7 +522,8 @@ final class Encoder {
                 try run(ffmpeg, common + settings + ["-pass", "2"] + audio + ["-movflags", "+faststart", output.path], work: work,
                         progress: { progress(prefix + "Encoding pass", 0.5 + $0 / 2) }, duration: duration)
             } else {
-                try run(ffmpeg, common + ["-preset", profile.preset, "-crf", String(profile.crf)] + audio + ["-movflags", "+faststart", output.path], work: work,
+                let options = profile.mode == .xPost ? AudioExportProfile.xPost.codecOptions : ["-crf", String(profile.crf)]
+                try run(ffmpeg, common + ["-preset", profile.preset] + options + audio + ["-movflags", "+faststart", output.path], work: work,
                         progress: { progress("Encoding", $0) }, duration: duration)
             }
             let size = (try FileManager.default.attributesOfItem(atPath: output.path)[.size] as? NSNumber)?.int64Value ?? Int64.max

@@ -12,7 +12,7 @@ struct ProfileTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let config = root.appendingPathComponent("profiles.json")
         let store = try ProfileStore(defaultsURL: defaultsURL, configurationURL: config)
-        precondition(store.profiles.count == 7 && store.warning == nil)
+        precondition(store.profiles.count == originals.count && store.warning == nil)
         precondition(store.profiles[5].id == "gif" && store.profiles[5].fileExtension == "gif" && store.profiles[5].detail == "2-pass GIF · up to 480p / 20 fps")
         precondition(store.profiles[6].id == "gif-hq" && store.profiles[6].fileExtension == "gif" && store.profiles[6].detail == "gifski quality 90 · up to 480p / 20 fps")
         func encode(_ object: [String: Any]) throws -> Data { try JSONSerialization.data(withJSONObject: object) }
@@ -87,6 +87,9 @@ struct ProfileTests {
             profile["frameRate"] = value
             try reject(["version": 1, "profiles": [profile]])
         }
+        var post = originals.first { $0["id"] as? String == "x-post" }!
+        post["encoding"] = ["mode": "xPost", "crf": 23]
+        try reject(["version": 1, "profiles": [post]])
         var mobile = originals[4]
         mobile["frameRate"] = nil
         mobile["title"] = "Custom mobile"
@@ -108,14 +111,14 @@ struct ProfileTests {
         try FileManager.default.removeItem(at: config)
         try FileManager.default.createSymbolicLink(at: config, withDestinationURL: defaultsURL.standardizedFileURL)
         store.reload()
-        precondition(store.warning == nil && store.profiles.count == 7)
+        precondition(store.warning == nil && store.profiles.count == originals.count)
         precondition(snapshot.height == 360 && store.profiles[4].height == 480)
         try FileManager.default.removeItem(at: config)
         store.reload()
-        precondition(store.warning == nil && store.profiles.count == 7)
+        precondition(store.warning == nil && store.profiles.count == originals.count)
         try Data("invalid".utf8).write(to: config)
         let startup = try ProfileStore(defaultsURL: defaultsURL, configurationURL: config)
-        precondition(startup.warning != nil && startup.profiles.count == 7)
+        precondition(startup.warning != nil && startup.profiles.count == originals.count)
         print("PASS profile schema, validation, generated labels, reload, managed symlink replacement, last-good fallback, and snapshots")
     }
 }

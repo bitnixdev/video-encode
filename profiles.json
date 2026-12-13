@@ -80,6 +80,15 @@
         "mode": "gifski",
         "quality": 90
       }
+    },
+    {
+      "id": "x-post",
+      "title": "X (Twitter)",
+      "maxHeight": 1280,
+      "frameRate": 30,
+      "encoding": {
+        "mode": "xPost"
+      }
     }
   ]
 }

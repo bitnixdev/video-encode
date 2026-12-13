@@ -71,12 +71,17 @@ are independent of the video profiles below.
 | Discord · Mobile | Under 8,000,000 bytes, up to 480p / 24 fps; 400 kbit/s video ceiling |
 | GIF | 2-pass FFmpeg (`palettegen` + `paletteuse`), up to 480p / 20 fps, looping |
 | GIF · High Quality | `gifski` cross-frame palette (quality 90), up to 480p / 20 fps, looping |
+| X (Twitter) | H.264 High, 30 fps, 5 Mbit/s target, up to 1280×720 landscape or 720×1280 portrait |
 
 MP4 profiles produce H.264/yuv420p MP4 with AAC stereo when audio exists, and
 fast-start metadata. The first video and audio streams are used; subtitles and
 chapters are not copied. Resolution profiles use 192 kbit/s audio; Discord
 Base and Nitro Classic profiles use 96 kbit/s, while Mobile uses 64 kbit/s.
 No height upscaling; sample aspect ratio is normalized.
+
+**X (Twitter)** uses the same closed GOP and 48 kHz AAC-LC stereo settings
+as the X audio export. Silent videos stay silent. Clips shorter than half a
+second are rejected. The preset does not trim clips or enforce account limits.
 
 GIF profiles strip audio, normalize sample aspect ratio without upscaling, and
 loop infinitely so they drop directly into Google Slides (which accepts GIF for
@@ -174,7 +179,9 @@ only change when the app is rebuilt. Invalid saves retain the last valid list
 - `maxHeight`: 2–4320 pixels. No height upscaling; dimensions round down to even.
 - `frameRate`: optional for MP4 profiles (`1–120`, omit to preserve source frame
   rate); required for GIF profiles (`1–50`).
-- `encoding.mode`: `quality`, `sizeTarget`, `gif`, or `gifski`.
+- `encoding.mode`: `quality`, `sizeTarget`, `xPost`, `gif`, or `gifski`.
+- `xPost` requires `maxHeight: 1280` and `frameRate: 30`. Its encoding settings
+  are fixed; specify only the mode in `encoding`.
 - MP4 modes (`quality`, `sizeTarget`) require `audioBitrate` (`16000–512000`
   bits/second; ignored for silent video) and `preset` (x264 presets from
   `ultrafast` through `veryslow`, not `placebo`).
@@ -217,4 +224,4 @@ The same engine is available without a GUI:
 result/bin/video-encode --encode discord /path/to/output /path/to/video.mov
 ```
 
-Profile IDs: `720p`, `1080p`, `discord-base`, `discord-classic`, `discord-mobile`, `gif`, `gif-hq`.
+Profile IDs: `720p`, `1080p`, `discord-base`, `discord-classic`, `discord-mobile`, `gif`, `gif-hq`, `x-post`.

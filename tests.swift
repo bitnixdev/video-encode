@@ -29,9 +29,9 @@ struct EngineTests {
         check(EncodingProgress.percent(.nan) == 0, "Invalid progress")
         check(EncodingProgress.percent(-1) == 0, "Negative progress")
         check(EncodingProgress.percent(1e100) == 99, "Overflow-safe progress")
-        check(profiles.map(\.height) == [720, 1080, 720, 720, 480, 480, 480], "Profile heights")
+        check(profiles.map(\.height) == [720, 1080, 720, 720, 480, 480, 480, 1280], "Profile heights")
         check(profiles.compactMap(\.byteLimit) == [20_000_000, 50_000_000, 8_000_000], "Upload limits")
-        check(profiles.map(\.frameRate) == [nil, nil, 30, 30, 24, 20, 20], "Profile frame rates")
+        check(profiles.map(\.frameRate) == [nil, nil, 30, 30, 24, 20, 20, 30], "Profile frame rates")
         let mobile = profiles.first { $0.id == "discord-mobile" }!
         let gif = profiles.first { $0.id == "gif" }!
         let gifHQ = profiles.first { $0.id == "gif-hq" }!
@@ -39,7 +39,7 @@ struct EngineTests {
         func probeStreams(_ output: URL) throws -> [[String: Any]] {
             let probe = Process()
             probe.executableURL = Encoder().ffprobe
-            probe.arguments = ["-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,pix_fmt", "-of", "json", output.path]
+            probe.arguments = ["-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,pix_fmt,profile,sample_rate,channels", "-of", "json", output.path]
             let probePipe = Pipe(); probe.standardOutput = probePipe
             try probe.run()
             let probeData = probePipe.fileHandleForReading.readDataToEndOfFile()
@@ -60,6 +60,15 @@ struct EngineTests {
             check(size > 0, "Empty output for \(profile.id)")
             if let limit = profile.byteLimit { check(size < limit, "Oversized output") }
             if profile.id == "discord-mobile" { check(size < 600_000, "Mobile data budget for 8-second clip") }
+            if profile.id == "x-post" {
+                let streams = try probeStreams(output)
+                check(streams.count == 2 && streams[0]["profile"] as? String == "High" &&
+                      streams[0]["avg_frame_rate"] as? String == "30/1", "X video settings")
+                check(streams[1]["profile"] as? String == "LC" && streams[1]["sample_rate"] as? String == "48000" &&
+                      streams[1]["channels"] as? Int == 2, "X audio settings")
+                let muted = try Encoder().encode(silent, profile: profile, destination: root) { _, _ in }
+                check(try probeStreams(muted).count == 1, "X silent video")
+            }
             if profile.fileExtension == "gif" {
                 let streams = try probeStreams(output)
                 check(streams.count == 1 && streams[0]["codec_name"] as? String == "gif", "GIF stream for \(profile.id)")
