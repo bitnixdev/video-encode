@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "profiles": [
+    {
+      "id": "720p",
+      "title": "720p",
+      "maxHeight": 720,
+      "encoding": {
+        "mode": "quality",
+        "crf": 23,
+        "audioBitrate": 192000,
+        "preset": "veryslow"
+      }
+    },
+    {
+      "id": "1080p",
+      "title": "1080p",
+      "maxHeight": 1080,
+      "encoding": {
+        "mode": "quality",
+        "crf": 23,
+        "audioBitrate": 192000,
+        "preset": "veryslow"
+      }
+    },
+    {
+      "id": "discord-base",
+      "title": "Discord · Base",
+      "maxHeight": 720,
+      "frameRate": 30,
+      "encoding": {
+        "mode": "sizeTarget",
+        "maxBytes": 20000000,
+        "audioBitrate": 96000,
+        "preset": "slow"
+      }
+    },
+    {
+      "id": "discord-classic",
+      "title": "Discord · Nitro Classic",
+      "maxHeight": 720,
+      "frameRate": 30,
+      "encoding": {
+        "mode": "sizeTarget",
+        "maxBytes": 50000000,
+        "audioBitrate": 96000,
+        "preset": "slow"
+      }
+    },
+    {
+      "id": "discord-mobile",
+      "title": "Discord · Mobile",
+      "maxHeight": 480,
+      "frameRate": 24,
+      "encoding": {
+        "mode": "sizeTarget",
+        "maxBytes": 8000000,
+        "maxVideoBitrate": 400000,
+        "audioBitrate": 64000,
+        "preset": "slow"
+      }
+    },
+    {
+      "id": "gif",
+      "title": "GIF",
+      "maxHeight": 480,
+      "frameRate": 20,
+      "encoding": {
+        "mode": "gif",
+        "statsMode": "diff",
+        "dither": "sierra2_4a"
+      }
+    },
+    {
+      "id": "gif-hq",
+      "title": "GIF · High Quality",
+      "maxHeight": 480,
+      "frameRate": 20,
+      "encoding": {
+        "mode": "gifski",
+        "quality": 90
+      }
+    }
+  ]
+}
