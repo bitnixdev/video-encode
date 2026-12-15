@@ -36,7 +36,7 @@ enum EncodeMode: Equatable {
     }
 }
 
-struct EncodeProfile: Identifiable {
+struct EncodeProfile: Identifiable, Equatable {
     let id: String
     let title: String
     let detail: String
@@ -392,27 +392,72 @@ final class Encoder {
                                          "-c:v", "mjpeg", "pipe:1"], work: work)
     }
 
+    struct PreparedClip {
+        let clip: HLSClip
+        let file: URL
+        let cues: [SpeechCue]?
+    }
+
+    func prepareClip(_ clip: HLSClip, work: URL,
+                     read: ((URL) throws -> Data)? = nil,
+                     progress: (String, Double) -> Void) throws -> PreparedClip {
+        let local = work.appendingPathComponent(clip.fragmented ? "source.mp4" : "source.ts")
+        FileManager.default.createFile(atPath: local.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: local)
+        defer { try? handle.close() }
+        for (index, url) in clip.parts.enumerated() {
+            try checkCancellation()
+            progress("Fetching segment \(index + 1) of \(clip.parts.count)", Double(index) / Double(clip.parts.count))
+            try handle.write(contentsOf: (read ?? fetchPart)(url))
+        }
+        try handle.close()
+        return PreparedClip(clip: clip, file: local, cues: nil)
+    }
+
+    func transcribeClip(_ source: PreparedClip, work: URL,
+                        progress: (String, Double) -> Void) throws -> PreparedClip {
+        if source.cues != nil { return source }
+        let clip = source.clip, input = source.file
+        let format = clip.formatOptions
+        let trim = clip.trimOptions
+        guard try probeVideo(input, work: work, formatOptions: format).hasAudio else {
+            throw EncodeError.message("This clip has no audio track. Turn off spoken captions or choose another source.")
+        }
+        progress("Extracting clip audio", 0)
+        // Cut before either speech backend sees the audio. The legacy
+        // recognizer can now seek its short windows on a clip-local clock.
+        let speech = work.appendingPathComponent("clip.caf")
+        try run(ffmpeg, ["-nostdin", "-v", "error"] + format + ["-i", input.path] + trim
+                + ["-map", "0:a:0", "-af", "aresample=16000:async=1:first_pts=0",
+                   "-ac", "1", "-c:a", "pcm_s16le", speech.path], work: work)
+        defer { try? FileManager.default.removeItem(at: speech) }
+        let cues = try transcribe(input: speech, duration: clip.duration, work: work, progress: progress)
+        return PreparedClip(clip: clip, file: input, cues: cues)
+    }
+
     func encodeClip(_ clip: HLSClip, profile: EncodeProfile, destination: URL, captions: CaptionWindow? = nil,
                     read: ((URL) throws -> Data)? = nil,
                     progress: @escaping (String, Double) -> Void) throws -> URL {
         try withWorkspace(destination: destination, input: URL(fileURLWithPath: "Clip"), suffix: profile.id) { work, output in
-            let local = work.appendingPathComponent(clip.fragmented ? "source.mp4" : "source.ts")
-            FileManager.default.createFile(atPath: local.path, contents: nil)
-            let handle = try FileHandle(forWritingTo: local)
-            defer { try? handle.close() }
-            for (index, url) in clip.parts.enumerated() {
-                try checkCancellation()
-                progress("Fetching segment \(index + 1) of \(clip.parts.count)", Double(index) / Double(clip.parts.count))
-                try handle.write(contentsOf: (read ?? fetchPart)(url))
-            }
-            try handle.close()
-            try encodeVideo(local, profile: profile, work: work, output: output, clip: clip, captions: captions, progress: progress)
-            let result = try probeVideo(output, work: work)
-            // Allow segment rounding, but never silently accept a large truncation.
-            let tolerance = min(clip.duration / 2, min(2, max(0.5, clip.duration * 0.002)))
-            guard abs(result.duration - clip.duration) <= tolerance else {
-                throw EncodeError.message("The recording did not yield the requested clip duration.")
-            }
+            var source = try prepareClip(clip, work: work, read: read, progress: progress)
+            if captions != nil { source = try transcribeClip(source, work: work, progress: progress) }
+            try renderClip(source, profile: profile, work: work, output: output, captions: captions, progress: progress)
+        }
+    }
+
+    func renderClip(_ source: PreparedClip, profile: EncodeProfile, work: URL, output: URL,
+                    captions: CaptionWindow?, progress: @escaping (String, Double) -> Void) throws {
+        let clip = source.clip
+        if let captions {
+            try writeCaptions(source.cues ?? [], duration: clip.duration, work: work, y: 686, captionWindow: captions)
+        }
+        try encodeVideo(source.file, profile: profile, work: work, output: output, clip: clip,
+                        burnCaptions: captions != nil, progress: progress)
+        let result = try probeVideo(output, work: work)
+        // Allow segment rounding, but never silently accept a large truncation.
+        let tolerance = min(clip.duration / 2, min(2, max(0.5, clip.duration * 0.002)))
+        guard abs(result.duration - clip.duration) <= tolerance else {
+            throw EncodeError.message("The recording did not yield the requested clip duration.")
         }
     }
 
@@ -453,8 +498,9 @@ final class Encoder {
             var filter = card.filter(duration: duration, frameRate: profile.frameRate)
             var videoStream = "[video]"
             if card.spokenCaptions {
-                try prepareCaptions(input: input, duration: duration, work: work,
-                                    y: card.background == nil ? 686 : 392, captionWindow: card.captionWindow, progress: progress)
+                let cues = try transcribe(input: input, duration: duration, work: work, progress: progress)
+                try writeCaptions(cues, duration: duration, work: work,
+                                  y: card.background == nil ? 686 : 392, captionWindow: card.captionWindow)
                 filter += ";[video]ass=filename=captions.ass[captioned]"
                 videoStream = "[captioned]"
             }
@@ -469,8 +515,8 @@ final class Encoder {
         }
     }
 
-    private func prepareCaptions(input: URL, duration: Double, work: URL, y: Int, captionWindow: CaptionWindow,
-                                 progress: (String, Double) -> Void) throws {
+    private func transcribe(input: URL, duration: Double, work: URL,
+                            progress: (String, Double) -> Void) throws -> [SpeechCue] {
         if #available(macOS 26, *), let fileSpeechTool {
             progress("Transcribing the recording on this Mac", 0)
             // AVAudioFile cannot read every ffmpeg input. Supply the same first
@@ -482,8 +528,7 @@ final class Encoder {
             try FileManager.default.removeItem(at: pcm)
             switch try JSONDecoder().decode(FileSpeechResult.self, from: data) {
             case .transcription(let cues):
-                try writeCaptions(WordBoundaries.refine(cues, in: work), duration: duration, work: work, y: y, captionWindow: captionWindow)
-                return
+                return try WordBoundaries.refine(cues, in: work)
             case .unavailable: break // No supported installed model; use legacy on-device speech.
             }
         }
@@ -499,7 +544,7 @@ final class Encoder {
             let segments = try WordBoundaries.refine(recognize(wave, checkCancellation), in: work)
             cues += segments.map { SpeechCue(start: start + $0.start, end: start + $0.end, text: $0.text) }
         }
-        try writeCaptions(cues, duration: duration, work: work, y: y, captionWindow: captionWindow)
+        return cues
     }
 
     private func writeCaptions(_ cues: [SpeechCue], duration: Double, work: URL, y: Int, captionWindow: CaptionWindow) throws {
@@ -560,11 +605,11 @@ final class Encoder {
     }
 
     private func encodeVideo(_ input: URL, profile: EncodeProfile, work: URL, output: URL,
-                             clip: HLSClip? = nil, captions: CaptionWindow? = nil,
+                             clip: HLSClip? = nil, burnCaptions: Bool = false,
                              progress: @escaping (String, Double) -> Void) throws {
         progress("Inspecting video", 0)
-        let format = clip.map { ["-protocol_whitelist", "file", "-f", $0.fragmented ? "mov" : "mpegts"] } ?? []
-        let trim = clip.map { ["-ss", String($0.offset), "-t", String($0.duration)] } ?? []
+        let format = clip?.formatOptions ?? []
+        let trim = clip?.trimOptions ?? []
         let info = try probeVideo(input, work: work, formatOptions: format)
         let duration = clip?.duration ?? info.duration
         if profile.mode == .xPost && duration < 0.5 {
@@ -589,20 +634,7 @@ final class Encoder {
             : "min(\(profile.height),ih)"
         var filter = "scale=w='trunc(\(height)*dar/2)*2':h='trunc(\(height)/2)*2':flags=lanczos,setsar=1"
             + (profile.frameRate.map { ",fps=\($0)" } ?? "")
-        if let clip, let captions {
-            guard hasAudio else {
-                throw EncodeError.message("This clip has no audio track. Turn off spoken captions or choose another source.")
-            }
-            progress("Extracting clip audio", 0)
-            // Cut before either speech backend sees the audio. The legacy
-            // recognizer can now seek its short windows on a clip-local clock.
-            let speech = work.appendingPathComponent("clip.caf")
-            try run(ffmpeg, ["-nostdin", "-v", "error"] + format + ["-i", input.path] + trim
-                    + ["-map", "0:a:0", "-af", "aresample=16000:async=1:first_pts=0",
-                       "-ac", "1", "-c:a", "pcm_s16le", speech.path], work: work)
-            try prepareCaptions(input: speech, duration: duration, work: work, y: 686,
-                                captionWindow: captions, progress: progress)
-            try FileManager.default.removeItem(at: speech)
+        if let clip, burnCaptions {
             // Output-side -ss trims AFTER the video filter. Shift only libass
             // to clip time, then restore the same ticks for A/V sync and trim.
             let shift = "round(\(clip.offset)/TB)"

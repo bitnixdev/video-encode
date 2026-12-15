@@ -149,7 +149,54 @@ struct ClipTests {
         let captioned = try speech.encodeClip(speechClip, profile: profile, destination: folder,
                                               captions: .threeSeconds, read: load) { _, _ in }
         precondition(fetched == requested)
+        try previewTest(media, profile: profile, folder: folder)
         print(output.path)
         print(captioned.path)
+    }
+
+    static func previewTest(_ media: HLSVideo, profile: EncodeProfile, folder: URL) throws {
+        let destination = folder.appendingPathComponent("preview")
+        let preview = ClipPreview()
+        let range = ClipSelection(recording: media.id, start: 5.25, end: 6.75)
+        let recipe = ClipRecipe(selection: range, profile: profile, captions: .ms125)
+        let edited = ClipRecipe(selection: range, profile: profile, captions: .oneSecond)
+        func wait() throws {
+            let deadline = Date().addingTimeInterval(15)
+            while preview.progress != nil && Date() < deadline {
+                _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05))
+            }
+            if let error = preview.error { throw EncodeError.message(error) }
+            precondition(preview.progress == nil)
+        }
+        let worker = Encoder(fileSpeechTool: nil) { _, _ in
+            [SpeechCue(start: 0.1, end: 0.4, text: "One"), SpeechCue(start: 0.45, end: 0.7, text: "two")]
+        }
+        let read: (URL) throws -> Data = { try Data(contentsOf: folder.appendingPathComponent($0.lastPathComponent)) }
+        preview.start(video: media, recipe: recipe, captionsOnly: false, destination: destination, read: read)
+        preview.stop()
+        let plain = ClipRecipe(selection: range, profile: profile, captions: nil)
+        preview.start(video: media, recipe: plain, captionsOnly: false, destination: destination, encoder: worker, read: read)
+        try wait()
+        precondition(preview.matches(plain))
+        preview.start(video: media, recipe: recipe, captionsOnly: true, destination: destination,
+                      read: { _ in throw EncodeError.message("Refetched clip to add speech") })
+        try wait()
+        precondition(preview.pages.count == 2 && preview.player == nil && !preview.matches(recipe))
+        preview.regroup(.oneSecond)
+        precondition(preview.pages.count == 1 && preview.pages[0].words.map(\.text) == ["One", "two"])
+        // The render must use the same cached speech and segments, even offline.
+        preview.start(video: media, recipe: edited, captionsOnly: false, destination: destination,
+                      read: { _ in throw EncodeError.message("Fetched segments twice") })
+        try wait()
+        precondition(preview.matches(edited) && !preview.matches(recipe))
+        precondition((try? preview.save(recipe, destination: destination)) == nil)
+        let temp = (preview.player!.currentItem!.asset as! AVURLAsset).url
+        let bytes = try Data(contentsOf: temp)
+        let published = try FileManager.default.contentsOfDirectory(atPath: destination.path)
+        precondition(!published.contains(where: { $0.hasSuffix(".mp4") }))
+        let saved = try preview.save(edited, destination: destination)
+        preview.stop()
+        let savedData = try Data(contentsOf: saved)
+        precondition(bytes == savedData && !FileManager.default.fileExists(atPath: temp.path))
     }
 }

@@ -13,7 +13,13 @@ enum Captions {
     // A break in speech clears the page independently of its time budget.
     private static func paused(_ gap: Double) -> Bool { (gap * 1000).rounded() > 500 }
 
-    static func script(_ cues: [SpeechCue], duration: Double, y: Int, window: CaptionWindow = .halfSecond) throws -> String {
+    struct Page {
+        let start: Double
+        let end: Double
+        let words: [SpeechCue]
+    }
+
+    static func pages(_ cues: [SpeechCue], duration: Double, window: CaptionWindow) throws -> [Page] {
         var pages: [[SpeechCue]] = [], page: [SpeechCue] = []
         for cue in cues where cue.start.isFinite && cue.end.isFinite && cue.start < duration {
             let start = max(0, cue.start), end = min(duration, cue.end)
@@ -32,6 +38,27 @@ enum Captions {
         guard !pages.isEmpty else {
             throw EncodeError.message("No timed speech was recognized. Try a clearer recording or turn off spoken captions.")
         }
+        var result = [Page]()
+        var previousEnd = 0.0
+        for (i, line) in pages.enumerated() {
+            // Inside a phrase, lead in briefly. After a genuine silence the
+            // outgoing line has already faded; stay blank until speech resumes.
+            let afterPause = i > 0 && paused(line[0].start - pages[i-1].last!.end)
+            let start = max(previousEnd, line[0].start - (afterPause ? 0 : 0.08))
+            let next = i+1 < pages.count ? pages[i+1][0].start : duration
+            let spokenEnd = line.last!.end
+            // A short split must still leave part of the gap caption-free.
+            let splitsNext = i+1 < pages.count && paused(next - spokenEnd)
+            let tail = splitsNext ? min(0.14, (next - spokenEnd) / 2) : 0.14
+            let end = min(next, spokenEnd + tail)
+            guard end - start >= 0.01 else { continue }
+            previousEnd = end
+            result.append(Page(start: start, end: end, words: line))
+        }
+        return result
+    }
+
+    static func script(_ cues: [SpeechCue], duration: Double, y: Int, window: CaptionWindow = .halfSecond) throws -> String {
         func timestamp(_ seconds: Double) -> String {
             let cs = Int((seconds * 100).rounded())
             return String(format: "%d:%02d:%02d.%02d", cs/360000, cs/6000%60, cs/100%60, cs%100)
@@ -49,20 +76,8 @@ enum Captions {
         Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
         """
-        var previousEnd = 0.0
-        for (i, line) in pages.enumerated() {
-            // Inside a phrase, lead in briefly. After a genuine silence the
-            // outgoing line has already faded; stay blank until speech resumes.
-            let afterPause = i > 0 && paused(line[0].start - pages[i-1].last!.end)
-            let start = max(previousEnd, line[0].start - (afterPause ? 0 : 0.08))
-            let next = i+1 < pages.count ? pages[i+1][0].start : duration
-            let spokenEnd = line.last!.end
-            // A short split must still leave part of the gap caption-free.
-            let splitsNext = i+1 < pages.count && paused(next - spokenEnd)
-            let tail = splitsNext ? min(0.14, (next - spokenEnd) / 2) : 0.14
-            let end = min(next, spokenEnd + tail)
-            guard end - start >= 0.01 else { continue }
-            previousEnd = end
+        for page in try pages(cues, duration: duration, window: window) {
+            let start = page.start, end = page.end, line = page.words
             let ms = Int((end - start) * 1000), fade = min(140, ms/3)
             let motion = #"{\move(640,\#(y),640,\#(y-8),\#(ms-fade),\#(ms))\fad(\#(min(55, ms/4)),\#(fade))}"#
             let words = line.map { cue -> String in

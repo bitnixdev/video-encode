@@ -3,11 +3,12 @@ import SwiftUI
 
 /// Keep the render on the destination volume so Save can publish the reviewed
 /// bytes atomically. A cancelled worker retains its directory until it exits.
-private final class PreviewJob {
-    let encoder = Encoder()
+final class PreviewJob {
+    let encoder: Encoder
     let directory: URL
 
-    init(destination: URL) throws {
+    init(destination: URL, encoder: Encoder = Encoder()) throws {
+        self.encoder = encoder
         let fm = FileManager.default
         try fm.createDirectory(at: destination, withIntermediateDirectories: true)
         directory = try fm.url(for: .itemReplacementDirectory, in: .userDomainMask,
@@ -81,7 +82,7 @@ final class AudioPreview: ObservableObject {
     }
 }
 
-private struct PreviewPlayer: NSViewRepresentable {
+struct PreviewPlayer: NSViewRepresentable {
     let player: AVPlayer
     func makeNSView(context: Context) -> AVPlayerView {
         let view = AVPlayerView()

@@ -313,13 +313,83 @@ final class ClipSession: ObservableObject {
     }
 }
 
+private struct CaptionReview: View {
+    @ObservedObject var session: ClipSession
+    let pages: [Captions.Page]
+
+    // Binary search keeps playback independent of transcript length.
+    private func activePage(at time: Double) -> Int? {
+        var lo = 0, hi = pages.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if pages[mid].end <= time { lo = mid + 1 } else { hi = mid }
+        }
+        return lo < pages.count && pages[lo].start <= time ? lo : nil
+    }
+
+    var body: some View {
+        let time = session.cursor - session.start
+        let current = activePage(at: time)
+        return HStack(spacing: 0) {
+            ClipPlayer(player: session.player)
+                .overlay(alignment: .bottom) {
+                    if let current {
+                        let words = pages[current].words
+                        words.reduce(Text("")) { line, word in
+                            let token = Text(word.text).foregroundColor(
+                                word.start <= time && time < word.end ? .white : .gray)
+                            return Text("\(line)\(token) ")
+                        }.font(.title3.bold()).multilineTextAlignment(.center)
+                            .padding(6).background(.black.opacity(0.8)).padding(10)
+                    }
+                }
+            ScrollViewReader { reader in
+                List(pages.indices, id: \.self) { index in
+                    let page = pages[index]
+                    Button {
+                        session.pause()
+                        session.seek(session.start + page.words[0].start)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(clock(page.start)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            Text(page.words.map(\.text).joined(separator: " ")).fixedSize(horizontal: false, vertical: true)
+                        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                        .listRowBackground(index == current ? Color.accentColor.opacity(0.25) : Color.clear)
+                }
+                .listStyle(.plain).frame(width: 244)
+                .onChange(of: current) { index in
+                    if let index, session.playing { reader.scrollTo(index, anchor: .center) }
+                }
+                .onAppear {
+                    if let current { reader.scrollTo(current, anchor: .center) }
+                    else if let first = pages.first { session.seek(session.start + first.words[0].start) }
+                }
+            }
+        }
+    }
+}
+
 struct ClipEditor: View {
     @ObservedObject var model: EncodeModel
     let close: () -> Void
     @StateObject private var session = ClipSession()
+    @StateObject private var preview = ClipPreview()
     private let timer = Timer.publish(every: 0.1, on: .main, in: .common).autoconnect()
 
     private var profiles: [EncodeProfile] { model.profiles.filter { $0.fileExtension == "mp4" } }
+
+    private var recipe: ClipRecipe? {
+        guard !session.loading, let video = session.video, session.end > session.start,
+              let profile = profiles.first(where: { $0.id == session.profileID }) else { return nil }
+        return ClipRecipe(selection: ClipSelection(recording: video.id, start: session.start, end: session.end),
+                          profile: profile, captions: session.spokenCaptions ? session.captionWindow : nil)
+    }
+
+    private var busy: Bool { session.loading || preview.progress != nil }
+    private var reviewingCaptions: Bool {
+        session.spokenCaptions && preview.showCaptions && preview.hasTranscript(recipe?.selection)
+    }
 
     var body: some View {
         VStack(spacing: 12) {
@@ -337,10 +407,16 @@ struct ClipEditor: View {
                         ForEach(session.variants, id: \.self) { Text($0.label).tag($0) }
                     }.fixedSize()
                 }
-            }
+            }.disabled(preview.progress != nil)
             ZStack {
                 Color.black
-                ClipPlayer(player: session.player)
+                if preview.showOutput, let player = preview.player {
+                    PreviewPlayer(player: player)
+                } else if reviewingCaptions {
+                    CaptionReview(session: session, pages: preview.pages)
+                } else {
+                    ClipPlayer(player: session.player)
+                }
                 if let notice = session.notice {
                     Text(notice).padding(8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
                         .task(id: notice) {
@@ -348,40 +424,75 @@ struct ClipEditor: View {
                             if !Task.isCancelled { session.notice = nil }
                         }
                 }
-                if session.loading {
+                if let (stage, fraction) = preview.progress {
+                    VStack(spacing: 10) {
+                        Text(stage)
+                        ProgressView(value: fraction)
+                        Button("Stop Preview") { preview.stop() }
+                    }.frame(width: 240).padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                } else if session.loading {
                     ProgressView("Loading playlist…").colorScheme(.dark)
                 } else if session.video == nil {
                     Text("Paste a Twitch or YouTube recording link, or a direct .m3u8 URL.").foregroundStyle(.white)
                 }
             }.frame(minHeight: 240)
-            if let error = session.error { Text(error).foregroundStyle(.red) }
-            if let video = session.video, !session.loading {
-                controls(video)
+            if let error = session.error ?? preview.error {
+                Text(error).foregroundStyle(.red).lineLimit(3).textSelection(.enabled)
+            }
+            if preview.showOutput {
+                HStack {
+                    Button("Back to Editor") { preview.player?.pause(); preview.showOutput = false }
+                    Spacer()
+                    Text(preview.matches(recipe) ? "Rendered clip" : "Settings changed. Render again before saving.")
+                }
+            } else if let video = session.video, !session.loading {
+                controls(video).disabled(busy)
                 HStack(spacing: 16) {
                     Toggle("Burn in spoken captions", isOn: $session.spokenCaptions)
                     if session.spokenCaptions {
                         CaptionWindowSlider(window: $session.captionWindow).frame(maxWidth: 260)
                     }
                     Spacer()
-                    Text("Transcribed on this Mac during export.").font(.caption).foregroundStyle(.secondary)
-                }
+                    if session.spokenCaptions {
+                        Button(reviewingCaptions ? "Hide Captions" : "Preview Captions") {
+                            if preview.hasTranscript(recipe?.selection) {
+                                preview.showCaptions.toggle()
+                            } else { render(captionsOnly: true) }
+                        }.disabled(recipe == nil).help("Transcribe the marked audio on this Mac without encoding video")
+                    }
+                }.disabled(busy)
             }
             Divider()
             HStack {
                 Picker("Export", selection: $session.profileID) {
                     ForEach(profiles) { Text($0.title).tag($0.id) }
-                }.frame(width: 230).disabled(session.loading)
+                }.frame(minWidth: 185, idealWidth: 240, maxWidth: 260).disabled(busy || preview.showOutput)
                 Spacer()
                 Button("Import Settings") { session.importSettings(from: .general, profiles: profiles.map(\.id)) }
-                    .help("Restore clip settings from the clipboard").disabled(session.loading)
+                    .help("Restore clip settings from the clipboard").disabled(busy)
                 Button("Export Settings") { session.exportSettings(to: .general) }
                     .help("Copy settings including the original URL to the clipboard")
-                    .disabled(session.loading || session.video == nil || session.start >= session.end || profiles.isEmpty)
+                    .disabled(busy || recipe == nil)
                 Spacer()
-                Button("Cancel", action: close).keyboardShortcut(.cancelAction)
-                Button(model.busy ? "Queue Clip" : "Export Clip") { export() }
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(session.loading || session.video == nil || session.end <= session.start || model.cancelling || profiles.isEmpty)
+                Button("Close", action: close).keyboardShortcut(.cancelAction)
+                if let recipe, preview.matches(recipe) {
+                    if let saved = preview.saved {
+                        Button("Reveal Saved Clip") { NSWorkspace.shared.activateFileViewerSelecting([saved]) }
+                    } else {
+                        Button("Save Clip") { save(recipe) }.keyboardShortcut(.return, modifiers: .command)
+                    }
+                } else {
+                    Button(preview.player == nil ? "Render Preview" : "Update Preview") { render() }
+                        .keyboardShortcut("p", modifiers: .command).disabled(busy || recipe == nil)
+                }
+                Menu {
+                    if preview.player != nil && !preview.showOutput {
+                        Button("Show Rendered Clip") { session.pause(); preview.showOutput = true }
+                    }
+                    Button("Queue Without Preview") { queue() }.disabled(model.cancelling || recipe == nil)
+                } label: { Image(systemName: "ellipsis.circle") }
+                    .menuStyle(.borderlessButton).fixedSize().disabled(busy)
+                    .accessibilityLabel("Clip actions")
             }
         }
         .padding(16).frame(minWidth: 760, minHeight: 560)
@@ -390,7 +501,10 @@ struct ClipEditor: View {
         .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { note in
             if let item = note.object as? AVPlayerItem, item === session.player.currentItem { session.restartLoop() }
         }
-        .onDisappear { session.stop() }
+        .onChange(of: session.video?.id) { _ in preview.stop() }
+        .onChange(of: session.captionWindow) { preview.regroup($0) }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in preview.stop() }
+        .onDisappear { preview.stop(); session.stop() }
     }
 
     private func controls(_ video: HLSVideo) -> some View {
@@ -453,7 +567,22 @@ struct ClipEditor: View {
         session.seek(seconds)
     }
 
-    private func export() {
+    private func render(captionsOnly: Bool = false) {
+        guard let video = session.video, let recipe else { return }
+        session.pause()
+        session.error = nil
+        preview.start(video: video, recipe: recipe, captionsOnly: captionsOnly, destination: model.destination)
+    }
+
+    private func save(_ recipe: ClipRecipe) {
+        do {
+            let url = try preview.save(recipe, destination: model.destination)
+            if !model.busy { model.savedPreview(url) }
+            session.notice = "Clip saved to ~/Screenshots"
+        } catch { session.error = error.localizedDescription }
+    }
+
+    private func queue() {
         guard let video = session.video, let profile = profiles.first(where: { $0.id == session.profileID }) else { return }
         do {
             let clip = try video.clip(from: session.start, to: session.end)
@@ -462,7 +591,7 @@ struct ClipEditor: View {
             model.enqueue([URL(fileURLWithPath: name)], title: profile.title) { worker, _, destination, progress in
                 try worker.encodeClip(clip, profile: profile, destination: destination, captions: captions, progress: progress)
             }
-            close()
+            session.notice = "Clip queued"
         } catch { session.error = error.localizedDescription }
     }
 }

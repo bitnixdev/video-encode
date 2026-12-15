@@ -41,7 +41,7 @@ in
     '';
     buildPhase = ''
       runHook preBuild
-      swiftc -swift-version 5 -O WordBoundaries.swift SpeechCue.swift Captions.swift LocalSpeech.swift AudioCard.swift AudioPreview.swift AudioEditor.swift HLS.swift VODResolver.swift ClipTimeline.swift ClipSettings.swift ClipEditor.swift Engine.swift ProfileStore.swift EncodeModel.swift main.swift -o video-encode
+      swiftc -swift-version 5 -O WordBoundaries.swift SpeechCue.swift Captions.swift LocalSpeech.swift AudioCard.swift AudioPreview.swift AudioEditor.swift HLS.swift VODResolver.swift ClipTimeline.swift ClipSettings.swift ClipPreview.swift ClipEditor.swift Engine.swift ProfileStore.swift EncodeModel.swift main.swift -o video-encode
       runHook postBuild
     '';
     installPhase = ''

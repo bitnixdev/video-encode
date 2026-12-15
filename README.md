@@ -24,10 +24,20 @@ to seek. Click a mark’s timestamp to revisit it. The frame buttons pause
 playback and use native stepping where available, otherwise the stream’s
 nominal frame interval. **Loop Clip** plays from In to Out repeatedly;
 pause, seek or change either mark to leave the loop.
-Enable **Burn in spoken captions** to transcribe just the marked audio on
-this Mac during export. **Speech per caption** controls how much speech
-appears together. Captions are burned into the bottom center of the MP4;
-the streaming preview stays unchanged. **⌘Return** queues the clip in ~/Screenshots.
+Enable **Burn in spoken captions** and click **Preview Captions** to
+transcribe just the marked audio on this Mac without encoding video.
+Click a caption to seek, or use **Loop Clip** to review the words over
+the source. Transcript times are relative to In. **Speech per caption**
+regroups the same words without repeating transcription. This overlay
+previews text and timing; the rendered MP4 shows final styling.
+
+**Render Preview** (⌘P) creates a temporary MP4 in the editor. Play or
+scrub it, then **Save Clip** (⌘Return) publishes those exact bytes to
+~/Screenshots without re-encoding. **Back to Editor** returns to the source.
+After changing the selection, captions or preset, render again before saving.
+Closing discards unsaved previews. To skip review, choose **Queue Without
+Preview** from the clip actions menu. Neither saving nor queuing closes
+the editor.
 
 **Export Settings** copies JSON to the clipboard; **Import Settings** restores
 the recording, quality, playhead, marks, zoom, jump field, caption controls

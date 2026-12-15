@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 engine=(WordBoundaries.swift SpeechCue.swift Captions.swift LocalSpeech.swift AudioCard.swift HLS.swift VODResolver.swift Engine.swift)
-swiftc -swift-version 5 "${engine[@]}" ClipSettings.swift hls-tests.swift -o "$work/hls-tests"
+swiftc -swift-version 5 "${engine[@]}" ClipSettings.swift AudioPreview.swift ClipPreview.swift hls-tests.swift -o "$work/hls-tests"
 for format in mpegts fmp4; do
   mkdir "$work/$format"
   ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=320x240:rate=30 -f lavfi -i sine=frequency=440 \

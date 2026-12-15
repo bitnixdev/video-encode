@@ -10,6 +10,7 @@ struct HLSVariant: Hashable {
 }
 
 struct HLSVideo {
+    let id = UUID()
     struct Segment {
         let url: URL
         let start: Double
@@ -40,6 +41,8 @@ struct HLSVideo {
 
 struct HLSClip {
     let parts: [URL]
+    var formatOptions: [String] { ["-protocol_whitelist", "file", "-f", fragmented ? "mov" : "mpegts"] }
+    var trimOptions: [String] { ["-ss", String(offset), "-t", String(duration)] }
     let fragmented: Bool
     let offset: Double
     let duration: Double
