@@ -1,0 +1,85 @@
+import Foundation
+
+enum VODResolver {
+    private static let endpoint = URL(string: "https://a7sovyxb55dc4kkbojls7yxgby0fvvci.lambda-url.us-west-2.on.aws/")!
+
+    // Never forward a pasted URL, query string or signed playlist to the resolver.
+    static func request(for url: URL) throws -> URL? {
+        let parts = url.pathComponents.filter { $0 != "/" }
+        let service: String
+        let id: String
+        let invalid = EncodeError.message("Paste a Twitch video or YouTube watch link, or a direct HTTPS playlist.")
+        switch url.host?.lowercased() {
+        case "twitch.tv", "www.twitch.tv", "m.twitch.tv":
+            guard parts.count == 2, parts.first == "videos",
+                  parts[1].range(of: "^[0-9]{1,20}\\z", options: .regularExpression) != nil else { throw invalid }
+            service = "twitch"
+            id = parts[1]
+        case "youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be":
+            service = "youtube"
+            if url.host?.lowercased() == "youtu.be", parts.count == 1 {
+                id = parts[0]
+            } else if parts == ["watch"] {
+                id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "v" }?.value ?? ""
+            } else if parts.count == 2, ["live", "shorts", "embed"].contains(parts[0]) {
+                id = parts[1]
+            } else { throw invalid }
+            guard id.range(of: "^[A-Za-z0-9_-]{11}\\z", options: .regularExpression) != nil else { throw invalid }
+        default: return nil
+        }
+        return endpoint.appendingPathComponent(service).appendingPathComponent(id)
+    }
+
+    private struct Response: Decodable {
+        let formats: [Format]?
+        let is_live: Bool?
+    }
+
+    private struct Format: Decodable {
+        let url: String?
+        let `protocol`: String?
+        let vcodec: String?
+        let acodec: String?
+        let format_id: String?
+        let height: Int?
+        let fps: Double?
+        let tbr: Double?
+    }
+
+    static func variants(from data: Data) throws -> [HLSVariant] {
+        let response = try JSONDecoder().decode(Response.self, from: data)
+        if response.is_live == true { throw EncodeError.message("Use a finished recording, not a live stream.") }
+        var seen = Set<URL>()
+        var variants = [(height: Int, stream: HLSVariant)]()
+        for format in response.formats ?? [] {
+            guard format.vcodec != "none", format.acodec != "none",
+                  format.format_id?.lowercased().contains("audio_only") != true,
+                  let path = format.url, let url = try? HLS.source(path),
+                  format.protocol == "m3u8_native" || format.protocol == "m3u8" || url.pathExtension.lowercased() == "m3u8",
+                  seen.insert(url).inserted else { continue }
+            let height = format.height ?? 0
+            let fps = format.fps ?? 0
+            let label = height > 0 ? "\(height)p" + (fps > 0 ? String(format: "%.0f", fps) : "") : format.format_id ?? "Original"
+            let rate = Int(min(1_000_000, max(0, format.tbr ?? 0)))
+            variants.append((height, HLSVariant(url: url, label: label + (rate > 0 ? " · \(rate) kbps" : ""), bandwidth: rate * 1000)))
+        }
+        guard !variants.isEmpty else {
+            throw EncodeError.message("No compatible HLS video with embedded audio found. Try a direct playlist URL.")
+        }
+        return variants.sorted {
+            if $0.height != $1.height { return $0.height > $1.height }
+            return $0.stream.bandwidth > $1.stream.bandwidth
+        }.map(\.stream)
+    }
+
+    static func resolve(_ request: URL) async throws -> [HLSVariant] {
+        do {
+            var lookup = URLRequest(url: request, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
+            lookup.setValue("application/json", forHTTPHeaderField: "Accept")
+            let (data, response) = try await URLSession.shared.data(for: lookup)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+            return try variants(from: data)
+        } catch let error as EncodeError { throw error }
+        catch { throw EncodeError.message("Could not resolve this VOD. Check that it’s public or paste a direct HLS URL.") }
+    }
+}

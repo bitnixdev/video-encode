@@ -1,0 +1,95 @@
+import Foundation
+
+@main
+struct ClipTests {
+    static func main() throws {
+        for (link, expected) in [
+            ("https://www.twitch.tv/videos/123456789/", "twitch/123456789"),
+            ("https://youtu.be/ab-Def_12Q4/", "youtube/ab-Def_12Q4"),
+            ("https://www.twitch.tv/videos/123456789?t=3h&token=private", "twitch/123456789"),
+            ("https://www.youtube.com/watch?list=private&v=ab-Def_12Q4", "youtube/ab-Def_12Q4"),
+            ("https://youtu.be/ab-Def_12Q4?si=private", "youtube/ab-Def_12Q4"),
+            ("https://www.youtube.com/live/ab-Def_12Q4", "youtube/ab-Def_12Q4")
+        ] {
+            let lookup = try VODResolver.request(for: HLS.source(link))
+            precondition(lookup?.absoluteString == "https://a7sovyxb55dc4kkbojls7yxgby0fvvci.lambda-url.us-west-2.on.aws/\(expected)")
+        }
+        for path in ["www.twitch.tv/videos/not-an-id", "www.youtube.com/watch?v=bad%2Fpart123", "youtu.be/short"] {
+            do {
+                _ = try VODResolver.request(for: HLS.source("https://" + path))
+                preconditionFailure("Invalid ID accepted")
+            } catch EncodeError.message {}
+        }
+        let info = Data(#"""
+        {"formats":[
+          {"protocol":"https","url":"https://cdn.example/file.mp4"},
+          {"protocol":"m3u8","url":"https://cdn.example/silent","acodec":"none"},
+          {"protocol":"m3u8","url":"https://cdn.example/audio","vcodec":"none"},
+          {"protocol":"m3u8","url":"https://cdn.example/low","height":360,"tbr":500.25},
+          {"protocol":"m3u8_native","url":"https://cdn.example/high?sig=a%2Fb","height":1080,"fps":59.94},
+          {"protocol":"m3u8","url":"https://cdn.example/low","height":360}
+        ]}
+        """#.utf8)
+        let streams = try VODResolver.variants(from: info)
+        precondition(streams.map(\.url.absoluteString) == ["https://cdn.example/high?sig=a%2Fb", "https://cdn.example/low"])
+        let resolvedMaster = try HLS.variants(["#EXT-X-STREAM-INF:BANDWIDTH=500000", "rendition.m3u8"],
+                                              base: streams[0].url)
+        precondition(resolvedMaster.first?.url.absoluteString == "https://cdn.example/rendition.m3u8")
+        for unavailable in [#"{"is_live":true}"#, #"{"formats":[]}"#, #"{"error":"private"}"#] {
+            precondition((try? VODResolver.variants(from: Data(unavailable.utf8))) == nil)
+        }
+        let base = try HLS.source("https://video.example/vod/media.m3u8?token=signed")
+        let direct = try VODResolver.request(for: base)
+        precondition(direct == nil)
+        let choices = try HLS.variants([
+            "#EXT-X-STREAM-INF:BANDWIDTH=1000000,CODECS=\"avc1,mp4a\",RESOLUTION=640x360", "low.m3u8",
+            "#EXT-X-STREAM-INF:BANDWIDTH=4000000", "../high.m3u8?sig=a%2Fb"
+        ], base: base)
+        precondition(choices.first?.url.absoluteString == "https://video.example/high.m3u8?sig=a%2Fb")
+        precondition(choices.last!.label.contains("640x360"))
+        let day = try HLS.media((0..<14400).flatMap { ["#EXTINF:6,", "\($0).ts"] } + ["#EXT-X-ENDLIST"], base: base)
+        for index in Array(stride(from: 0, to: 14400, by: 137)) + [14399] {
+            let start = Double(index * 6)
+            let clip = try day.clip(from: start + 0.25, to: start + 6)
+            precondition(clip.parts.map(\.lastPathComponent) == ["\(index).ts"] && clip.offset == 0.25)
+        }
+        for tag in ["#EXT-X-BYTERANGE:100", "#EXT-X-KEY:METHOD=AES-128", "#EXT-X-GAP"] {
+            precondition((try? HLS.media([tag, "#EXTINF:1,", "a.ts", "#EXT-X-ENDLIST"], base: base)) == nil)
+        }
+        let separate = ["#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",URI=\"audio.m3u8\"",
+                        "#EXT-X-STREAM-INF:BANDWIDTH=800000,AUDIO=\"a\"", "silent.m3u8"]
+        precondition((try? HLS.variants(separate, base: base)) == nil)
+        let mixed = try HLS.variants(separate + ["#EXT-X-STREAM-INF:BANDWIDTH=500000", "muxed.m3u8"], base: base)
+        precondition(mixed.map(\.url.lastPathComponent) == ["muxed.m3u8"])
+        for boundary in ["#EXT-X-DISCONTINUITY", "#EXT-X-MAP:URI=\"new.mp4\""] {
+            let media = try HLS.media(["#EXTINF:3,", "a.ts", boundary, "#EXTINF:2,", "b.ts", "#EXT-X-ENDLIST"], base: base)
+            precondition((try? media.clip(from: 2, to: 4)) == nil)
+            precondition((try? media.clip(from: 3, to: 5)) != nil)
+        }
+        let folder = URL(fileURLWithPath: CommandLine.arguments[1])
+        let lines = try String(contentsOf: folder.appendingPathComponent("media.m3u8"), encoding: .utf8)
+            .components(separatedBy: .newlines)
+        let media = try HLS.media(lines, base: base)
+        let clip = try media.clip(from: 4.25, to: 6.75)
+        let profile = EncodeProfile(id: "clip", title: "Clip", detail: "", height: 180, byteLimit: nil, preset: "fast")
+        let cancelled = Encoder()
+        var reads = 0
+        do {
+            _ = try cancelled.encodeClip(clip, profile: profile, destination: folder, read: { _ in
+                reads += 1
+                cancelled.cancel()
+                return Data([0])
+            }) { _, _ in }
+            preconditionFailure("Cancelled clip was published")
+        } catch EncodeError.cancelled {}
+        let remaining = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        precondition(reads == 1 && !remaining.contains(where: { $0.hasPrefix(".video-encode-") }))
+        var requested = [String]()
+        let output = try Encoder().encodeClip(clip, profile: profile, destination: folder, read: { url in
+            requested.append(url.lastPathComponent)
+            return try Data(contentsOf: folder.appendingPathComponent(url.lastPathComponent))
+        }) { _, _ in }
+        precondition(requested == (clip.fragmented ? ["init.mp4", "media2.m4s", "media3.m4s"] : ["media2.ts", "media3.ts"]))
+        print(output.path)
+    }
+}

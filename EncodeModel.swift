@@ -39,6 +39,7 @@ final class EncodeModel: ObservableObject {
     var didFinish: (() -> Void)?
     let destination = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Screenshots", isDirectory: true)
 
+    var editClip: (() -> Void)?
     var editAudio: ((URL?) -> Void)?
 
     func prepareAudio(_ urls: [URL]) {

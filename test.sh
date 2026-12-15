@@ -3,7 +3,16 @@ set -euo pipefail
 cd "$(dirname "$0")"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-engine=(WordBoundaries.swift SpeechCue.swift Captions.swift LocalSpeech.swift AudioCard.swift Engine.swift)
+engine=(WordBoundaries.swift SpeechCue.swift Captions.swift LocalSpeech.swift AudioCard.swift HLS.swift VODResolver.swift Engine.swift)
+swiftc -swift-version 5 "${engine[@]}" hls-tests.swift -o "$work/hls-tests"
+for format in mpegts fmp4; do
+  mkdir "$work/$format"
+  ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=320x240:rate=30 -f lavfi -i sine=frequency=440 \
+    -t 8 -c:v libx264 -g 60 -sc_threshold 0 -c:a aac -hls_time 2 -hls_segment_type "$format" "$work/$format/media.m3u8"
+  clip=$("$work/hls-tests" "$work/$format")
+  ffprobe -v error -select_streams a -show_entries stream=codec_name -of csv=p=0 "$clip" | grep -qx aac
+  ffprobe -v error -select_streams v -show_entries stream=duration -of csv=p=0 "$clip" | awk '{exit !($1 >= 2.46 && $1 <= 2.54)}'
+done
 swiftc -swift-version 5 "${engine[@]}" ProfileStore.swift tests.swift -o "$work/tests"
 swiftc -swift-version 5 "${engine[@]}" ProfileStore.swift profile-tests.swift -o "$work/profile-tests"
 "$work/profile-tests"

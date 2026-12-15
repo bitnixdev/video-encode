@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 typealias ViewState<Value> = SwiftUI.State<Value>
 
 // The app has no Edit menu to dispatch the standard text shortcuts.
-private final class AudioPanel: NSPanel {
+final class EditorPanel: NSPanel {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if modifiers == .command, let key = event.charactersIgnoringModifiers {
@@ -23,7 +23,10 @@ private final class AudioPanel: NSPanel {
         NSApp.sendAction(Selector(selector), to: nil, from: self)
     }
 
+    var onClose: (() -> Void)?
+
     override func close() {
+        onClose?()
         if NSApp.modalWindow === self { NSApp.abortModal() }
         super.close()
     }
@@ -51,7 +54,7 @@ struct AudioEditor: View {
     static func run(input: URL?, destination: URL) -> Selection? {
         let preview = AudioPreview(destination: destination)
         defer { preview.stop() }
-        let panel = AudioPanel(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let panel = EditorPanel(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
         panel.title = "Audio to Video"
         panel.isReleasedWhenClosed = false
         var result: Selection?

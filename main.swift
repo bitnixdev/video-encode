@@ -91,6 +91,10 @@ struct EncodeView: View {
                                      enabled: !model.cancelling, choose: { model.choose(profile) },
                                      receive: { model.start($0, profile: profile) })
                     }
+                    Button { model.editClip?() } label: {
+                        Label("Clip HLS Recording…", systemImage: "scissors")
+                            .frame(maxWidth: .infinity, minHeight: 52)
+                    }.disabled(model.cancelling)
                     PresetTarget(title: "Audio to Video", detail: "One audio file with optional artwork and titles",
                                  symbol: "waveform", enabled: !model.busy,
                                  choose: { model.editAudio?(nil) }, receive: model.prepareAudio)
@@ -155,6 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = EncodeModel()
     private var window: NSWindow!
     private var quitting = false
+    private var clipPanel: EditorPanel?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -178,6 +183,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.center()
         window.setFrameAutosaveName("Video Encode")
         showWindow()
+        model.editClip = { [weak self] in
+            guard let self else { return }
+            if let panel = self.clipPanel, panel.isVisible {
+                panel.makeKeyAndOrderFront(nil)
+                return
+            }
+            self.model.reloadProfiles()
+            let panel = EditorPanel(contentRect: .zero, styleMask: [.titled, .closable, .resizable],
+                                    backing: .buffered, defer: false)
+            panel.title = "Clip HLS Recording"
+            panel.isReleasedWhenClosed = false
+            panel.contentViewController = NSHostingController(rootView: ClipEditor(model: self.model) { [weak panel] in
+                panel?.close()
+            })
+            panel.setContentSize(NSSize(width: 900, height: 680))
+            panel.center()
+            panel.onClose = { [weak self, weak panel] in
+                panel?.contentViewController = nil
+                self?.clipPanel = nil
+            }
+            self.clipPanel = panel
+            panel.makeKeyAndOrderFront(nil)
+        }
         model.editAudio = { [weak self] input in
             // Let the initiating click/drop finish before entering AppKit's modal loop.
             RunLoop.main.perform(inModes: [.default]) {

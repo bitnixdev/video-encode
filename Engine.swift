@@ -333,6 +333,53 @@ final class Encoder {
         }
     }
 
+    // The queue runs on a background thread. Keep at most one segment in memory
+    // and let multi-pass profiles reuse the same local, bounded input.
+    private func fetchPart(_ url: URL) throws -> Data {
+        final class Response: @unchecked Sendable {
+            let ready = DispatchSemaphore(value: 0)
+            var bytes: Data?
+        }
+        let response = Response()
+        let task = URLSession.shared.dataTask(with: url) { data, reply, error in
+            if error == nil, (reply as? HTTPURLResponse)?.statusCode == 200, reply?.url?.scheme == "https" {
+                response.bytes = data
+            }
+            response.ready.signal()
+        }
+        task.resume()
+        defer { task.cancel() }
+        while response.ready.wait(timeout: .now() + 0.1) == .timedOut { try checkCancellation() }
+        guard let bytes = response.bytes, !bytes.isEmpty else {
+            throw EncodeError.message("Could not fetch a segment. Try a fresh HLS URL.")
+        }
+        return bytes
+    }
+
+    func encodeClip(_ clip: HLSClip, profile: EncodeProfile, destination: URL,
+                    read: ((URL) throws -> Data)? = nil,
+                    progress: @escaping (String, Double) -> Void) throws -> URL {
+        try withWorkspace(destination: destination, input: URL(fileURLWithPath: "Clip"), suffix: profile.id) { work, output in
+            let local = work.appendingPathComponent(clip.fragmented ? "source.mp4" : "source.ts")
+            FileManager.default.createFile(atPath: local.path, contents: nil)
+            let handle = try FileHandle(forWritingTo: local)
+            defer { try? handle.close() }
+            for (index, url) in clip.parts.enumerated() {
+                try checkCancellation()
+                progress("Fetching segment \(index + 1) of \(clip.parts.count)", Double(index) / Double(clip.parts.count))
+                try handle.write(contentsOf: (read ?? fetchPart)(url))
+            }
+            try handle.close()
+            try encodeVideo(local, profile: profile, work: work, output: output, clip: clip, progress: progress)
+            let result = try probeVideo(output, work: work)
+            // Allow segment rounding, but never silently accept a large truncation.
+            let tolerance = min(clip.duration / 2, min(2, max(0.5, clip.duration * 0.002)))
+            guard abs(result.duration - clip.duration) <= tolerance else {
+                throw EncodeError.message("The recording did not yield the requested clip duration.")
+            }
+        }
+    }
+
     private func withWorkspace(destination: URL, input: URL, suffix: String, fileExtension: String = "mp4",
                                body: (URL, URL) throws -> Void) throws -> URL {
         try checkCancellation()
@@ -424,8 +471,8 @@ final class Encoder {
         try script.write(to: work.appendingPathComponent("captions.ass"), atomically: false, encoding: .utf8)
     }
 
-    private func probeVideo(_ input: URL, work: URL) throws -> (duration: Double, hasAudio: Bool) {
-        let data = try run(ffprobe, ["-v", "error", "-show_entries", "format=duration:stream=codec_type", "-of", "json", input.path], work: work)
+    private func probeVideo(_ input: URL, work: URL, formatOptions: [String] = []) throws -> (duration: Double, hasAudio: Bool) {
+        let data = try run(ffprobe, ["-v", "error", "-show_entries", "format=duration:stream=codec_type", "-of", "json"] + formatOptions + [input.path], work: work)
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         let format = json?["format"] as? [String: Any]
         let streams = json?["streams"] as? [[String: Any]] ?? []
@@ -477,10 +524,12 @@ final class Encoder {
     }
 
     private func encodeVideo(_ input: URL, profile: EncodeProfile, work: URL, output: URL,
-                             progress: @escaping (String, Double) -> Void) throws {
+                             clip: HLSClip? = nil, progress: @escaping (String, Double) -> Void) throws {
         progress("Inspecting video", 0)
-        let info = try probeVideo(input, work: work)
-        let duration = info.duration
+        let format = clip.map { ["-protocol_whitelist", "file", "-f", $0.fragmented ? "mov" : "mpegts"] } ?? []
+        let trim = clip.map { ["-ss", String($0.offset), "-t", String($0.duration)] } ?? []
+        let info = try probeVideo(input, work: work, formatOptions: format)
+        let duration = clip?.duration ?? info.duration
         if profile.mode == .xPost && duration < 0.5 {
             throw EncodeError.message("X posts need at least half a second of video.")
         }
@@ -506,7 +555,7 @@ final class Encoder {
         let audio = hasAudio ? ["-map", "0:a:0", "-c:a", "aac", "-b:a", String(profile.audioBitrate), "-ac", "2"] : ["-an"]
         for attempt in 1...(profile.byteLimit == nil ? 1 : 2) {
             try checkCancellation()
-            let common = ["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", input.path,
+            let common = ["-nostdin", "-hide_banner", "-loglevel", "error", "-y"] + format + ["-i", input.path] + trim + [
                           "-map", "0:v:0", "-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p",
                           "-vf", filter, "-map_metadata", "-1", "-map_chapters", "-1", "-progress", "pipe:1"]
             if profile.byteLimit != nil {

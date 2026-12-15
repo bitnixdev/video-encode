@@ -5,6 +5,28 @@ choose files. Add more files to any video preset while encoding. The window
 remembers its position and size. Close it without interrupting the queue;
 click the Dock icon to bring it back.
 
+## Clip HLS Recording
+
+Paste a Twitch VOD link, YouTube video link, or HTTPS master or media
+playlist URL and click **Load**. For Twitch and YouTube the app sends only
+the service and video ID to the ytdlpapi Lambda, then streams a compatible
+HLS rendition directly. Reload to refresh expired links. If the provider
+blocks extraction or offers no combined HLS stream, paste a direct playlist
+instead. Direct playlists never go through the Lambda. Choose the
+source rendition independently of the MP4 export preset. Drag **Recording**
+to jump anywhere, then use **Fine** for a 60-second window. Release to seek,
+or enter a time such as `17:42:03.500` and click **Go**. Use **⌘I** and **⌘O**
+to mark the current position; click either timestamp to revisit it.
+**⌘Return** queues the clip in ~/Screenshots.
+
+Preview streams through AVPlayer. Export fetches only overlapping segments
+(and the initialization file for fragmented MP4), then FFmpeg trims and
+encodes locally. Temporary disk use scales with the selected range. Use
+finished, unencrypted MPEG-TS or fragmented MP4 recordings with self-contained
+segments and embedded audio or no audio. Separate audio playlists, byte
+ranges, gaps, and clips spanning discontinuities aren't supported. Signed
+links must remain valid until the queue fetches the clip.
+
 ## Audio to Video
 
 Drop one audio file on **Audio to Video** when the queue is idle.
