@@ -190,10 +190,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             self.model.reloadProfiles()
-            let panel = EditorPanel(contentRect: .zero, styleMask: [.titled, .closable, .resizable],
-                                    backing: .buffered, defer: false)
-            panel.title = "Clip HLS Recording"
-            panel.isReleasedWhenClosed = false
+            let panel = EditorPanel(title: "Clip HLS Recording", resizable: true)
             panel.contentViewController = NSHostingController(rootView: ClipEditor(model: self.model) { [weak panel] in
                 panel?.close()
             })
