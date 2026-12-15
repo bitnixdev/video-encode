@@ -1,5 +1,35 @@
 import Foundation
 
+struct StreamSource {
+    let channel: URL
+
+    init?(_ arguments: [String]) {
+        guard arguments.count == 4, arguments[1] == "--clip-stream",
+              ["kick", "twitch"].contains(arguments[2]),
+              arguments[3].range(of: #"^[a-zA-Z0-9_-]{1,64}\z"#, options: .regularExpression) != nil else { return nil }
+        let host = arguments[2] == "kick" ? "kick.com" : "www.twitch.tv"
+        channel = URL(string: "https://\(host)/\(arguments[3])")!
+    }
+
+    // Ask for this broadcast's archive, never the channel's most recent past video.
+    func archive() async throws -> URL? {
+        guard channel.host == "www.twitch.tv" else { return nil }
+        var request = URLRequest(url: URL(string: "https://gql.twitch.tv/gql")!, timeoutInterval: 8)
+        request.httpMethod = "POST"
+        request.setValue("kimne78kx3ncx6brgo4mv6wki5h1ko", forHTTPHeaderField: "Client-ID")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "query": "{user(login:\"\(channel.lastPathComponent)\"){stream{archiveVideo{id}}}}"
+        ])
+        let (data, _) = try await URLSession.shared.data(for: request)
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let data = root["data"] as? [String: Any], let user = data["user"] as? [String: Any],
+              let stream = user["stream"] as? [String: Any], let video = stream["archiveVideo"] as? [String: Any],
+              let id = video["id"] as? String, id.range(of: #"^[0-9]{1,20}\z"#, options: .regularExpression) != nil else { return nil }
+        return URL(string: "https://www.twitch.tv/videos/\(id)")
+    }
+}
+
 enum VODResolver {
     private static let endpoint = URL(string: "https://a7sovyxb55dc4kkbojls7yxgby0fvvci.lambda-url.us-west-2.on.aws/")!
 
@@ -72,9 +102,9 @@ enum VODResolver {
         let tbr: Double?
     }
 
-    static func variants(from data: Data) throws -> [HLSVariant] {
+    static func variants(from data: Data, twitchArchive: Bool = false) throws -> [HLSVariant] {
         let response = try JSONDecoder().decode(Response.self, from: data)
-        if response.is_live == true { throw EncodeError.message("Use a finished recording, not a live stream.") }
+        if response.is_live == true && !twitchArchive { throw EncodeError.message("Use a finished recording, not a live stream.") }
         var seen = Set<URL>()
         var variants = [(height: Int, stream: HLSVariant)]()
         for format in response.formats ?? [] {
@@ -104,7 +134,7 @@ enum VODResolver {
             lookup.setValue("application/json", forHTTPHeaderField: "Accept")
             let (data, response) = try await URLSession.shared.data(for: lookup)
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-            return try variants(from: data)
+            return try variants(from: data, twitchArchive: request.path.hasPrefix("/twitch/"))
         } catch let error as EncodeError { throw error }
         catch { throw EncodeError.message("Could not resolve this VOD. Check that it’s public or paste a direct HLS URL.") }
     }

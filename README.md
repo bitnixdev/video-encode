@@ -15,6 +15,16 @@ blocks extraction or offers no combined HLS stream, paste a direct playlist
 instead. Direct playlists never go through the Lambda. Choose the
 source rendition independently of the MP4 export preset.
 
+SwiftBar can launch a new editor with `--clip-stream twitch zackrawrr`
+(or `--clip-stream kick LOGIN`). Twitch uses the current broadcast’s archive
+via ytdlpapi, including growing EVENT playlists. The timeline covers the
+archive at load time, which may lag live; Load refreshes it. The initial
+selection is the last 30 seconds, or the whole window if shorter.
+If no usable archive resolves, Video Encode uses Streamlink from your
+profile to save the latest continuous MPEG-TS window locally (up to 30
+segments, roughly a minute or less). This temporary snapshot stays with
+the edit and queued clips; it cannot be exported as reusable settings.
+
 Twitch and YouTube links with a timestamp (such as `?t=6h49m20s`,
 `&t=24560`, `?start=24560` or `#t=2m10s`) open at that time, with In
 at the playhead and Out 30 seconds later or at the end of the recording.

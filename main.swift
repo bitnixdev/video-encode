@@ -183,6 +183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.center()
         window.setFrameAutosaveName("Video Encode")
         showWindow()
+        var launchStream = StreamSource(CommandLine.arguments)
         model.editClip = { [weak self] in
             guard let self else { return }
             if let panel = self.clipPanel, panel.isVisible {
@@ -191,7 +192,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             self.model.reloadProfiles()
             let panel = EditorPanel(title: "Clip HLS Recording", resizable: true)
-            panel.contentViewController = NSHostingController(rootView: ClipEditor(model: self.model) { [weak panel] in
+            let stream = launchStream
+            launchStream = nil
+            panel.contentViewController = NSHostingController(rootView: ClipEditor(model: self.model, stream: stream) { [weak panel] in
                 panel?.close()
             })
             panel.setContentSize(NSSize(width: 900, height: 680))
@@ -203,6 +206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.clipPanel = panel
             panel.makeKeyAndOrderFront(nil)
         }
+        if launchStream != nil { model.editClip?() }
         model.editAudio = { [weak self] input in
             // Let the initiating click/drop finish before entering AppKit's modal loop.
             RunLoop.main.perform(inModes: [.default]) {

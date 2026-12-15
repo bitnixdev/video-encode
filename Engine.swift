@@ -144,6 +144,7 @@ final class Encoder {
     let ffmpeg: URL
     let ffprobe: URL
     let gifski: URL
+    private let streamlink: URL
 
     typealias Recognize = (URL, () throws -> Void) throws -> [SpeechCue]
     private let recognize: Recognize
@@ -165,6 +166,7 @@ final class Encoder {
         ffmpeg = tool("ffmpeg")
         ffprobe = tool("ffprobe")
         gifski = tool("gifski")
+        streamlink = tool("streamlink")
     }
 
     func cancel() {
@@ -333,8 +335,46 @@ final class Encoder {
         }
     }
 
-    // The queue runs on a background thread. Keep at most one segment in memory
-    // and let multi-pass profiles reuse the same local, bounded input.
+    // Freeze complete segments, not Twitch's speculative PREFETCH entries.
+    // Only local bytes reach ffmpeg; never give it a remote manifest.
+    func snapshot(_ channel: URL) async throws -> HLSVideo {
+        let snapshot = try StreamSnapshot()
+        let work = snapshot.file.deletingLastPathComponent()
+        let output = try run(streamlink, ["--stream-url", channel.absoluteString, "best"], work: work)
+        let url = try HLS.source(String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+        let playlist = try await HLS.lines(url)
+        return try freeze(playlist.lines, base: playlist.base, snapshot: snapshot, read: fetchPart)
+    }
+
+    func freeze(_ lines: [String], base: URL, snapshot: StreamSnapshot, read: (URL) throws -> Data) throws -> HLSVideo {
+        let video = try HLS.media(lines + ["#EXT-X-ENDLIST"], base: base)
+        guard let last = video.segments.last, last.initialization == nil else {
+            throw EncodeError.message("Expected a transport stream.")
+        }
+        let work = snapshot.file.deletingLastPathComponent()
+        let input = work.appendingPathComponent("live.ts")
+        defer { try? FileManager.default.removeItem(at: input) }
+        FileManager.default.createFile(atPath: input.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: input)
+        defer { try? handle.close() }
+        // Limit the backup to the latest continuous minute, even for EVENT feeds.
+        let recent = video.segments.suffix(30).filter { $0.period == last.period && $0.end > video.duration - 60 }
+        for segment in recent {
+            try Task.checkCancellation()
+            try handle.write(contentsOf: read(segment.url))
+        }
+        try handle.close()
+        try Task.checkCancellation()
+        try run(ffmpeg, ["-nostdin", "-v", "error", "-protocol_whitelist", "file", "-f", "mpegts",
+                         "-i", input.path, "-map", "0:v:0", "-map", "0:a:0", "-c", "copy", snapshot.file.path], work: work)
+        let result = try run(ffprobe, ["-v", "error", "-show_entries", "format=duration",
+                                       "-of", "csv=p=0", snapshot.file.path], work: work)
+        guard let duration = Double(String(decoding: result, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)),
+              duration > 0, duration < 120 else { throw EncodeError.message("Invalid live window.") }
+        return HLSVideo(segments: [.init(url: snapshot.file, start: 0, end: duration,
+                                         initialization: nil, period: 0, snapshot: snapshot)])
+    }
+
     private func fetchPart(_ url: URL) throws -> Data {
         final class Response: @unchecked Sendable {
             let ready = DispatchSemaphore(value: 0)
@@ -374,14 +414,14 @@ final class Encoder {
             if let bytes = cache.object(forKey: key) {
                 try handle.write(contentsOf: bytes as Data)
             } else {
-                let bytes = try (read ?? fetchPart)(url)
+                let bytes = try segment.snapshot.map { try Data(contentsOf: $0.file) } ?? (read ?? fetchPart)(url)
                 cache.setObject(bytes as NSData, forKey: key, cost: bytes.count)
                 try handle.write(contentsOf: bytes)
             }
         }
         try handle.close()
         let input = ["-v", "error", "-protocol_whitelist", "file", "-f",
-                     segment.initialization == nil ? "mpegts" : "mov", "-i", local.path]
+                     segment.initialization == nil && segment.snapshot == nil ? "mpegts" : "mov", "-i", local.path]
         guard let time else {
             return try run(ffprobe, input + ["-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate",
                                               "-of", "csv=p=0"], work: work)
@@ -401,6 +441,9 @@ final class Encoder {
     func prepareClip(_ clip: HLSClip, work: URL,
                      read: ((URL) throws -> Data)? = nil,
                      progress: (String, Double) -> Void) throws -> PreparedClip {
+        if let snapshot = clip.snapshot {
+            return PreparedClip(clip: clip, file: snapshot.file, cues: nil)
+        }
         let local = work.appendingPathComponent(clip.fragmented ? "source.mp4" : "source.ts")
         FileManager.default.createFile(atPath: local.path, contents: nil)
         let handle = try FileHandle(forWritingTo: local)

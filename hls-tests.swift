@@ -58,6 +58,26 @@ struct ClipTests {
             precondition((try? VODResolver.variants(from: Data(unavailable.utf8))) == nil)
         }
         let base = try HLS.source("https://video.example/vod/media.m3u8?token=signed")
+        let launch = ["video-encode", "--clip-stream", "twitch", "zackrawrr"]
+        precondition(StreamSource(launch)?.channel.absoluteString == "https://www.twitch.tv/zackrawrr")
+        precondition(StreamSource(launch + ["unexpected"]) == nil)
+        precondition(StreamSource(["ve", "--clip-stream", "kick", "some-channel"])?.channel.host == "kick.com")
+        precondition(StreamSource(["ve", "--clip-stream", "other", "user"]) == nil)
+        precondition(StreamSource(["ve", "--clip-stream", "twitch", "user/videos"]) == nil)
+        let liveInfo = Data(#"{"is_live":true,"formats":[{"protocol":"m3u8","url":"https://video.example/archive"}]}"#.utf8)
+        precondition((try? VODResolver.variants(from: liveInfo)) == nil)
+        let archiveChoices = try VODResolver.variants(from: liveInfo, twitchArchive: true)
+        precondition(archiveChoices.first?.url.lastPathComponent == "archive")
+        let event = ["#EXTM3U", "#EXT-X-PLAYLIST-TYPE:EVENT", "#EXT-X-MEDIA-SEQUENCE:0",
+                     "#EXTINF:10,", "0.ts", "#EXTINF:10,", "1.ts"]
+        let archive = try HLS.media(event, base: base, twitchArchive: true)
+        precondition(archive.duration == 20 && archive.segments.last?.url.lastPathComponent == "1.ts")
+        precondition((try? HLS.media(event, base: base)) == nil)
+        for missing in [1, 2] {
+            var rolling = event
+            rolling.remove(at: missing)
+            precondition((try? HLS.media(rolling, base: base, twitchArchive: true)) == nil)
+        }
         let direct = try VODResolver.request(for: base)
         precondition(direct == nil)
         let choices = try HLS.variants([
@@ -137,6 +157,22 @@ struct ClipTests {
         precondition(String(decoding: fps, as: UTF8.self).hasPrefix("30/1"))
         precondition(fetched == (clip.fragmented ? ["init.mp4", "media2.m4s"] : ["media2.ts"]))
         let profile = EncodeProfile(id: "clip", title: "Clip", detail: "", height: 180, byteLimit: nil, preset: "fast")
+        if !clip.fragmented {
+            func queuedSnapshot() throws -> HLSClip {
+                let live = ["#EXTINF:2,", "previous-period.ts", "#EXT-X-DISCONTINUITY"]
+                    + lines.filter { $0 != "#EXT-X-ENDLIST" } + ["#EXT-X-TWITCH-PREFETCH:missing.ts"]
+                let recording = try probe.freeze(live, base: base, snapshot: StreamSnapshot(), read: load)
+                precondition(abs(recording.duration - 8) < 0.1)
+                return try recording.clip(from: 4.25, to: 6.75)
+            }
+            let queued = try queuedSnapshot()
+            // Original session gone; preview/export must not refetch expired URLs.
+            let prepared = try probe.prepareClip(queued, work: folder, read: { _ in
+                preconditionFailure("Refetched live media")
+            }) { _, _ in }
+            precondition(FileManager.default.fileExists(atPath: prepared.file.path))
+            precondition(queued.offset == 4.25 && queued.duration == 2.5)
+        }
         let cancelled = Encoder()
         var reads = 0
         do {

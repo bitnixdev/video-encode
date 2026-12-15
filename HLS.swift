@@ -1,5 +1,17 @@
 import Foundation
 
+// Both the editor and queued clips retain the private file until their last use.
+final class StreamSnapshot {
+    let file: URL
+    init() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        file = directory.appendingPathComponent("snapshot.mp4")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+    }
+    deinit { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+}
+
 struct HLSVariant: Hashable {
     let url: URL
     let label: String
@@ -17,6 +29,7 @@ struct HLSVideo {
         let end: Double
         let initialization: URL?
         let period: Int
+        var snapshot: StreamSnapshot? = nil
     }
     let segments: [Segment]
     var duration: Double { segments.last?.end ?? 0 }
@@ -40,7 +53,8 @@ struct HLSVideo {
             throw EncodeError.message("Choose a range within one continuous section of the recording.")
         }
         return HLSClip(parts: (first.initialization.map { [$0] } ?? []) + selected.map(\.url),
-                       fragmented: first.initialization != nil, offset: start - first.start, duration: end - start)
+                       fragmented: first.initialization != nil || first.snapshot != nil,
+                       offset: start - first.start, duration: end - start, snapshot: first.snapshot)
     }
 }
 
@@ -51,6 +65,7 @@ struct HLSClip {
     let fragmented: Bool
     let offset: Double
     let duration: Double
+    var snapshot: StreamSnapshot? = nil
 }
 
 enum HLS {
@@ -118,8 +133,10 @@ enum HLS {
         return choices.sorted { $0.bandwidth > $1.bandwidth }
     }
 
-    static func media(_ lines: [String], base: URL) throws -> HLSVideo {
-        guard lines.contains("#EXT-X-ENDLIST") else {
+    static func media(_ lines: [String], base: URL, twitchArchive: Bool = false) throws -> HLSVideo {
+        let event = twitchArchive && lines.contains("#EXT-X-PLAYLIST-TYPE:EVENT")
+            && lines.contains("#EXT-X-MEDIA-SEQUENCE:0")
+        guard event || lines.contains("#EXT-X-ENDLIST") else {
             throw EncodeError.message("Use a finished recording, not a live playlist.")
         }
         var segments = [HLSVideo.Segment]()

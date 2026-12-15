@@ -100,7 +100,7 @@ final class ClipSession: ObservableObject {
         } catch { self.error = error.localizedDescription }
     }
 
-    func load(_ address: String, variant: HLSVariant? = nil, restoring settings: ClipSettings? = nil) {
+    func load(_ address: String, variant: HLSVariant? = nil, restoring settings: ClipSettings? = nil, stream: StreamSource? = nil) {
         if settings == nil {
             stop()
             if variant == nil { variants = [] }
@@ -122,12 +122,21 @@ final class ClipSession: ObservableObject {
             }
             defer { if generation == loadGeneration { loading = false } }
             do {
-                let url = try variant?.url ?? HLS.source(address.trimmingCharacters(in: .whitespacesAndNewlines))
+                var address = address
+                if let stream {
+                    guard let archive = try await stream.archive() else { throw URLError(.resourceUnavailable) }
+                    try checkCurrent()
+                    address = archive.absoluteString
+                    self.address = address
+                }
+                let original = try HLS.source(address.trimmingCharacters(in: .whitespacesAndNewlines))
+                let request = try VODResolver.request(for: original)
+                let url = variant?.url ?? original
                 var source = url
                 var initialTime = 0.0
                 var nextVariants = variant == nil ? [] : variants
                 var nextSelection = variant
-                if variant == nil, let request = try VODResolver.request(for: url) {
+                if variant == nil, let request {
                     if settings == nil { initialTime = VODResolver.timestamp(in: url) ?? 0 }
                     let choices = try await VODResolver.resolve(request)
                     try checkCurrent()
@@ -157,7 +166,9 @@ final class ClipSession: ObservableObject {
                     nextVariants = choices
                     nextSelection = choices.first
                 }
-                let recording = try HLS.media(playlist.lines, base: playlist.base)
+                let recording = try HLS.media(playlist.lines, base: playlist.base,
+                                              twitchArchive: request?.path.hasPrefix("/twitch/") == true)
+                if stream != nil { initialTime = max(0, recording.duration - 30) }
                 if let settings {
                     guard nextSelection?.qualityKey == settings.quality,
                           nextSelection?.parentQuality == settings.parentQuality else {
@@ -199,6 +210,29 @@ final class ClipSession: ObservableObject {
                     seek(cursor)
                 }
             } catch where generation == loadGeneration && !Task.isCancelled {
+                if let stream {
+                    self.address = stream.channel.absoluteString
+                    selected = nil
+                    variants = []
+                    let encoder = Encoder()
+                    do {
+                        let recording = try await withTaskCancellationHandler {
+                            try await encoder.snapshot(stream.channel)
+                        } onCancel: { encoder.cancel() }
+                        try checkCurrent()
+                        guard let snapshot = recording.segments.first?.snapshot else { return }
+                        video = recording
+                        player.replaceCurrentItem(with: AVPlayerItem(url: snapshot.file))
+                        start = max(0, recording.duration - 30)
+                        end = recording.duration
+                        jump = clock(start)
+                        seek(start)
+                        notice = "Archive unavailable. Saved the recent live window locally for this edit."
+                    } catch where generation == loadGeneration && !Task.isCancelled {
+                        self.error = "No usable archive or live window. Check Streamlink and try again."
+                    } catch {}
+                    return
+                }
                 self.error = (error as? EncodeError)?.localizedDescription ?? "Could not load the playlist. Check the URL or try a fresh link."
             } catch {}
         }
@@ -379,10 +413,16 @@ private struct CaptionReview: View {
 
 struct ClipEditor: View {
     @ObservedObject var model: EncodeModel
+    let stream: StreamSource?
     let close: () -> Void
     @StateObject private var session = ClipSession()
     @StateObject private var preview = ClipPreview()
     private let timer = Timer.publish(every: 0.1, on: .main, in: .common).autoconnect()
+
+    private func loadAddress() {
+        let live = stream?.channel.absoluteString == session.address ? stream : nil
+        session.load(session.address, stream: live)
+    }
 
     private var profiles: [EncodeProfile] { model.profiles.filter { $0.fileExtension == "mp4" } }
 
@@ -407,8 +447,8 @@ struct ClipEditor: View {
                     session.variants = []
                     session.selected = nil
                     session.address = $0
-                })).onSubmit { session.load(session.address) }
-                Button("Load") { session.load(session.address) }.disabled(session.address.isEmpty || session.loading)
+                })).onSubmit { loadAddress() }
+                Button("Load") { loadAddress() }.disabled(session.address.isEmpty || session.loading)
                 if let selected = session.selected {
                     Picker("Source", selection: Binding(get: { selected }, set: { session.load(session.address, variant: $0) })) {
                         ForEach(session.variants, id: \.self) { Text($0.label).tag($0) }
@@ -479,7 +519,7 @@ struct ClipEditor: View {
                     .help("Restore clip settings from the clipboard").disabled(busy)
                 Button("Export Settings") { session.exportSettings(to: .general) }
                     .help("Copy settings including the original URL to the clipboard")
-                    .disabled(busy || recipe == nil)
+                    .disabled(busy || recipe == nil || session.video?.segments.first?.snapshot != nil)
                 Spacer()
                 Button("Close", action: close).keyboardShortcut(.cancelAction)
                 if let recipe, preview.matches(recipe) {
@@ -503,7 +543,13 @@ struct ClipEditor: View {
             }
         }
         .padding(16).frame(minWidth: 760, minHeight: 560)
-        .onAppear { if session.profileID.isEmpty { session.profileID = profiles.first?.id ?? "" } }
+        .onAppear {
+            if session.profileID.isEmpty { session.profileID = profiles.first?.id ?? "" }
+            if let stream, session.address.isEmpty {
+                session.address = stream.channel.absoluteString
+                loadAddress()
+            }
+        }
         .onReceive(timer) { _ in session.tick() }
         .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { note in
             if let item = note.object as? AVPlayerItem, item === session.player.currentItem { session.restartLoop() }
