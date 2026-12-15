@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 
 @main
@@ -112,6 +113,23 @@ struct ClipTests {
             return try Data(contentsOf: folder.appendingPathComponent(url.lastPathComponent))
         }) { _, _ in }
         precondition(requested == (clip.fragmented ? ["init.mp4", "media2.m4s", "media3.m4s"] : ["media2.ts", "media3.ts"]))
+        // A 1.25 s lead-in in the first segment must not reach speech or
+        // shift the captions. The fixture's tone begins at the In mark.
+        let speechClip = try media.clip(from: 5.25, to: 6.75)
+        let speech = Encoder(fileSpeechTool: nil) { file, _ in
+            let pcm = try AVAudioFile(forReading: file)
+            precondition(abs(Double(pcm.length) / pcm.processingFormat.sampleRate - 1.5) < 0.02)
+            let buffer = AVAudioPCMBuffer(pcmFormat: pcm.processingFormat, frameCapacity: 4000)!
+            try pcm.read(into: buffer)
+            let samples = UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength))
+            precondition(samples.contains { abs($0) > 0.05 })
+            return [SpeechCue(start: 0.1, end: 0.75, text: "Marked audio")]
+        }
+        fetched = []
+        let captioned = try speech.encodeClip(speechClip, profile: profile, destination: folder,
+                                              captions: .threeSeconds, read: load) { _, _ in }
+        precondition(fetched == requested)
         print(output.path)
+        print(captioned.path)
     }
 }

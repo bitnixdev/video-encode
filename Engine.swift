@@ -392,7 +392,7 @@ final class Encoder {
                                          "-c:v", "mjpeg", "pipe:1"], work: work)
     }
 
-    func encodeClip(_ clip: HLSClip, profile: EncodeProfile, destination: URL,
+    func encodeClip(_ clip: HLSClip, profile: EncodeProfile, destination: URL, captions: CaptionWindow? = nil,
                     read: ((URL) throws -> Data)? = nil,
                     progress: @escaping (String, Double) -> Void) throws -> URL {
         try withWorkspace(destination: destination, input: URL(fileURLWithPath: "Clip"), suffix: profile.id) { work, output in
@@ -406,7 +406,7 @@ final class Encoder {
                 try handle.write(contentsOf: (read ?? fetchPart)(url))
             }
             try handle.close()
-            try encodeVideo(local, profile: profile, work: work, output: output, clip: clip, progress: progress)
+            try encodeVideo(local, profile: profile, work: work, output: output, clip: clip, captions: captions, progress: progress)
             let result = try probeVideo(output, work: work)
             // Allow segment rounding, but never silently accept a large truncation.
             let tolerance = min(clip.duration / 2, min(2, max(0.5, clip.duration * 0.002)))
@@ -560,7 +560,8 @@ final class Encoder {
     }
 
     private func encodeVideo(_ input: URL, profile: EncodeProfile, work: URL, output: URL,
-                             clip: HLSClip? = nil, progress: @escaping (String, Double) -> Void) throws {
+                             clip: HLSClip? = nil, captions: CaptionWindow? = nil,
+                             progress: @escaping (String, Double) -> Void) throws {
         progress("Inspecting video", 0)
         let format = clip.map { ["-protocol_whitelist", "file", "-f", $0.fragmented ? "mov" : "mpegts"] } ?? []
         let trim = clip.map { ["-ss", String($0.offset), "-t", String($0.duration)] } ?? []
@@ -586,8 +587,27 @@ final class Encoder {
         let height = profile.mode == .xPost
             ? "min(ih,min(720/min(1,dar),\(profile.height)/max(1,dar)))"
             : "min(\(profile.height),ih)"
-        let filter = "scale=w='trunc(\(height)*dar/2)*2':h='trunc(\(height)/2)*2':flags=lanczos,setsar=1"
+        var filter = "scale=w='trunc(\(height)*dar/2)*2':h='trunc(\(height)/2)*2':flags=lanczos,setsar=1"
             + (profile.frameRate.map { ",fps=\($0)" } ?? "")
+        if let clip, let captions {
+            guard hasAudio else {
+                throw EncodeError.message("This clip has no audio track. Turn off spoken captions or choose another source.")
+            }
+            progress("Extracting clip audio", 0)
+            // Cut before either speech backend sees the audio. The legacy
+            // recognizer can now seek its short windows on a clip-local clock.
+            let speech = work.appendingPathComponent("clip.caf")
+            try run(ffmpeg, ["-nostdin", "-v", "error"] + format + ["-i", input.path] + trim
+                    + ["-map", "0:a:0", "-af", "aresample=16000:async=1:first_pts=0",
+                       "-ac", "1", "-c:a", "pcm_s16le", speech.path], work: work)
+            try prepareCaptions(input: speech, duration: duration, work: work, y: 686,
+                                captionWindow: captions, progress: progress)
+            try FileManager.default.removeItem(at: speech)
+            // Output-side -ss trims AFTER the video filter. Shift only libass
+            // to clip time, then restore the same ticks for A/V sync and trim.
+            let shift = "round(\(clip.offset)/TB)"
+            filter += ",setpts=PTS-\(shift),ass=filename=captions.ass,setpts=PTS+\(shift)"
+        }
         let audio = hasAudio ? ["-map", "0:a:0", "-c:a", "aac", "-b:a", String(profile.audioBitrate), "-ac", "2"] : ["-an"]
         for attempt in 1...(profile.byteLimit == nil ? 1 : 2) {
             try checkCancellation()

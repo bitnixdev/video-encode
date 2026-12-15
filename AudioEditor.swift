@@ -155,7 +155,7 @@ struct AudioEditor: View {
     }
 }
 
-private struct CaptionWindowSlider: View {
+struct CaptionWindowSlider: View {
     @Binding var window: CaptionWindow
 
     var body: some View {

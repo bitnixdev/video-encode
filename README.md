@@ -24,7 +24,10 @@ to seek. Click a mark’s timestamp to revisit it. The frame buttons pause
 playback and use native stepping where available, otherwise the stream’s
 nominal frame interval. **Loop Clip** plays from In to Out repeatedly;
 pause, seek or change either mark to leave the loop.
-**⌘Return** queues the clip in ~/Screenshots.
+Enable **Burn in spoken captions** to transcribe just the marked audio on
+this Mac during export. **Speech per caption** controls how much speech
+appears together. Captions are burned into the bottom center of the MP4;
+the streaming preview stays unchanged. **⌘Return** queues the clip in ~/Screenshots.
 
 Preview streams through AVPlayer. Export fetches only overlapping segments
 (and the initialization file for fragmented MP4), then FFmpeg trims and

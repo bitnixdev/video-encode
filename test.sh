@@ -8,8 +8,13 @@ swiftc -swift-version 5 "${engine[@]}" hls-tests.swift -o "$work/hls-tests"
 for format in mpegts fmp4; do
   mkdir "$work/$format"
   ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=320x240:rate=30 -f lavfi -i sine=frequency=440 \
+    -vf "drawbox=y=160:w=iw:h=80:color=black:t=fill" -af "volume=0:enable='lt(t,5.25)'" \
     -t 8 -c:v libx264 -g 60 -sc_threshold 0 -c:a aac -hls_time 2 -hls_segment_type "$format" "$work/$format/media.m3u8"
-  clip=$("$work/hls-tests" "$work/$format")
+  "$work/hls-tests" "$work/$format" > "$work/clips"
+  { read -r clip; read -r captioned; } < "$work/clips"
+  # The bottom center is black except while the selected speech is visible.
+  ffmpeg -nostdin -v error -i "$captioned" -vf "select='eq(n,12)+eq(n,40)',crop=iw/2:ih/5:iw/4:ih-oh,signalstats,metadata=print:key=lavfi.signalstats.YMAX:file=-" \
+    -an -f null - | awk -F= '/YMAX/ {v[++n]=$2} END {exit !(n==2 && v[1]>120 && v[2]<50)}'
   ffprobe -v error -select_streams a -show_entries stream=codec_name -of csv=p=0 "$clip" | grep -qx aac
   ffprobe -v error -select_streams v -show_entries stream=duration -of csv=p=0 "$clip" | awk '{exit !($1 >= 2.46 && $1 <= 2.54)}'
 done

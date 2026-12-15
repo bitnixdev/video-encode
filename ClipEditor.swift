@@ -244,6 +244,8 @@ struct ClipEditor: View {
     @ViewState private var profileID = ""
     @ViewState private var zoom = 60.0
     @ViewState private var jump = ""
+    @ViewState private var spokenCaptions = false
+    @ViewState private var captionWindow = CaptionWindow.halfSecond
     private let timer = Timer.publish(every: 0.1, on: .main, in: .common).autoconnect()
 
     private var profiles: [EncodeProfile] { model.profiles.filter { $0.fileExtension == "mp4" } }
@@ -275,7 +277,17 @@ struct ClipEditor: View {
                 }
             }.frame(minHeight: 240)
             if let error = session.error { Text(error).foregroundStyle(.red) }
-            if let video = session.video { controls(video) }
+            if let video = session.video {
+                controls(video)
+                HStack(spacing: 16) {
+                    Toggle("Burn in spoken captions", isOn: $spokenCaptions)
+                    if spokenCaptions {
+                        CaptionWindowSlider(window: $captionWindow).frame(maxWidth: 260)
+                    }
+                    Spacer()
+                    Text("Transcribed on this Mac during export.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
             Divider()
             HStack {
                 Picker("Export", selection: $profileID) {
@@ -362,8 +374,9 @@ struct ClipEditor: View {
         do {
             let clip = try video.clip(from: session.start, to: session.end)
             let name = "Clip-" + clock(session.start).replacingOccurrences(of: ":", with: "-") + ".mp4"
+            let captions = spokenCaptions ? captionWindow : nil
             model.enqueue([URL(fileURLWithPath: name)], title: profile.title) { worker, _, destination, progress in
-                try worker.encodeClip(clip, profile: profile, destination: destination, progress: progress)
+                try worker.encodeClip(clip, profile: profile, destination: destination, captions: captions, progress: progress)
             }
             close()
         } catch { session.error = error.localizedDescription }
