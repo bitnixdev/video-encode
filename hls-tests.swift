@@ -67,6 +67,26 @@ struct ClipTests {
             precondition((try? media.clip(from: 2, to: 4)) == nil)
             precondition((try? media.clip(from: 3, to: 5)) != nil)
         }
+        let settings = ClipSettings(version: 1, address: "https://www.twitch.tv/videos/2958753926",
+                                    quality: "format:1080p60", start: 12059.341, end: 12075.938,
+                                    cursor: 12075.938, zoom: 60, jump: "03:20:00", profileID: "discord-classic",
+                                    spokenCaptions: true, captionWindow: .ms125)
+        let parent = HLSVariant(url: base, label: "1080p", bandwidth: 1000, formatID: "parent")
+        let child = HLSVariant(url: base, label: "1080p", bandwidth: 2000, formatID: "1080p60")
+        var nested = settings
+        nested.parentQuality = parent.qualityKey
+        let root = try nested.select([child, parent], resolver: true)
+        let leaf = try nested.select([parent, child])
+        precondition(root == parent && leaf == child)
+        precondition((try? nested.select([child, child])) == nil && (try? nested.select([parent])) == nil)
+        let text = try settings.encoded()
+        let restored = try ClipSettings.decode(text, profiles: ["discord-classic"])
+        precondition(restored == settings)
+        precondition((try? ClipSettings.decode(text, profiles: ["720p"])) == nil)
+        for invalid in ["not settings", text.replacingOccurrences(of: "12059.341", with: "13000"),
+                        text.replacingOccurrences(of: "https://", with: "file://")] {
+            precondition((try? ClipSettings.decode(invalid, profiles: ["discord-classic"])) == nil)
+        }
         let folder = URL(fileURLWithPath: CommandLine.arguments[1])
         let lines = try String(contentsOf: folder.appendingPathComponent("media.m3u8"), encoding: .utf8)
             .components(separatedBy: .newlines)

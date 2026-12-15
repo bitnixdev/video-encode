@@ -29,6 +29,12 @@ this Mac during export. **Speech per caption** controls how much speech
 appears together. Captions are burned into the bottom center of the MP4;
 the streaming preview stays unchanged. **⌘Return** queues the clip in ~/Screenshots.
 
+**Export Settings** copies JSON to the clipboard; **Import Settings** restores
+the recording, quality, playhead, marks, zoom, jump field, caption controls
+and export preset, paused. The preset must be installed. VOD links resolve
+again; direct playlist URLs are copied as entered and can contain private
+tokens or expire. No settings files are written.
+
 Preview streams through AVPlayer. Export fetches only overlapping segments
 (and the initialization file for fragmented MP4), then FFmpeg trims and
 encodes locally. Temporary disk use scales with the selected range. Use

@@ -21,6 +21,13 @@ func clock(_ seconds: Double) -> String {
 @MainActor
 final class ClipSession: ObservableObject {
     let player = AVPlayer()
+    @Published var address = ""
+    @Published var profileID = ""
+    @Published var zoom = 60.0
+    @Published var jump = ""
+    @Published var spokenCaptions = false
+    @Published var captionWindow = CaptionWindow.halfSecond
+    @Published var notice: String?
     @Published var variants = [HLSVariant]()
     @Published var selected: HLSVariant?
     @Published var video: HLSVideo?
@@ -46,16 +53,20 @@ final class ClipSession: ObservableObject {
     private var loadTask: Task<Void, Never>?
 
     func stop() {
+        loadGeneration += 1
+        loadTask?.cancel()
+        loading = false
+        resetPlayer()
+    }
+
+    private func resetPlayer() {
         stopLoop()
         stepTask?.cancel()
         measuredFPS = nil
         cache.removeAllObjects()
-        loadGeneration += 1
-        loadTask?.cancel()
         player.pause()
         player.replaceCurrentItem(with: nil)
         video = nil
-        loading = false
         seekGeneration += 1
         pendingSeek = false
         seeking = false
@@ -64,10 +75,44 @@ final class ClipSession: ObservableObject {
         error = nil
     }
 
-    func load(_ address: String, variant: HLSVariant? = nil) {
-        stop()
-        if variant == nil { variants = [] }
-        selected = variant
+    func exportSettings(to board: NSPasteboard) {
+        guard let selected, video != nil, !loading, start < end else { return }
+        do {
+            let settings = ClipSettings(version: 1, address: address.trimmingCharacters(in: .whitespacesAndNewlines),
+                                        quality: selected.qualityKey, start: start, end: end, cursor: cursor,
+                                        zoom: zoom, jump: jump, profileID: profileID,
+                                        spokenCaptions: spokenCaptions, captionWindow: captionWindow,
+                                        parentQuality: selected.parentQuality)
+            let text = try settings.encoded()
+            board.clearContents()
+            guard board.setString(text, forType: .string) else {
+                throw EncodeError.message("Could not copy settings to the clipboard.")
+            }
+            error = nil
+            notice = "Settings copied to clipboard"
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func importSettings(from board: NSPasteboard, profiles: [String]) {
+        do {
+            let settings = try ClipSettings.decode(board.string(forType: .string) ?? "", profiles: profiles)
+            load(settings.address, restoring: settings)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func load(_ address: String, variant: HLSVariant? = nil, restoring settings: ClipSettings? = nil) {
+        if settings == nil {
+            stop()
+            if variant == nil { variants = [] }
+            selected = variant
+        } else {
+            // Keep the current edit until the new recording and marks validate.
+            loadGeneration += 1
+            loadTask?.cancel()
+            pause()
+            error = nil
+        }
+        notice = nil
         loading = true
         let generation = loadGeneration
         loadTask = Task {
@@ -79,33 +124,65 @@ final class ClipSession: ObservableObject {
             do {
                 let url = try variant?.url ?? HLS.source(address.trimmingCharacters(in: .whitespacesAndNewlines))
                 var source = url
+                var nextVariants = variant == nil ? [] : variants
+                var nextSelection = variant
                 if variant == nil, let request = try VODResolver.request(for: url) {
                     let choices = try await VODResolver.resolve(request)
                     try checkCurrent()
-                    guard let first = choices.first else { return }
-                    variants = choices
-                    selected = first
-                    source = first.url
+                    guard let choice = try settings?.select(choices, resolver: true) ?? choices.first else { return }
+                    nextVariants = choices
+                    nextSelection = choice
+                    if settings == nil { variants = choices; selected = choice }
+                    source = choice.url
                 }
                 var playlist = try await HLS.lines(source)
                 try checkCurrent()
                 // A resolver format may itself point to a master playlist.
                 let choices = try HLS.variants(playlist.lines, base: playlist.base)
                 if let first = choices.first, first.bandwidth > 0 {
-                    variants = choices
-                    selected = first
-                    playlist = try await HLS.lines(first.url)
+                    let children = choices.map { child in
+                        var child = child
+                        child.parentQuality = nextSelection?.qualityKey
+                        return child
+                    }
+                    let choice = try settings?.select(children) ?? children[0]
+                    nextVariants = children
+                    nextSelection = choice
+                    if settings == nil { variants = children; selected = choice }
+                    playlist = try await HLS.lines(choice.url)
                     try checkCurrent()
-                } else if selected == nil {
-                    variants = choices
-                    selected = choices.first
+                } else if nextSelection == nil {
+                    nextVariants = choices
+                    nextSelection = choices.first
                 }
                 let recording = try HLS.media(playlist.lines, base: playlist.base)
+                if let settings {
+                    guard nextSelection?.qualityKey == settings.quality,
+                          nextSelection?.parentQuality == settings.parentQuality else {
+                        throw EncodeError.message("The copied source quality is no longer available.")
+                    }
+                    guard settings.end <= recording.duration, settings.cursor <= recording.duration else {
+                        throw EncodeError.message("The copied times exceed this recording’s duration.")
+                    }
+                    resetPlayer()
+                    self.address = settings.address
+                    profileID = settings.profileID
+                    zoom = settings.zoom
+                    jump = settings.jump
+                    spokenCaptions = settings.spokenCaptions
+                    captionWindow = settings.captionWindow
+                    start = settings.start
+                    end = settings.end
+                    cursor = settings.cursor
+                    notice = "Settings imported"
+                }
+                variants = nextVariants
+                selected = nextSelection
                 video = recording
                 let item = AVPlayerItem(url: playlist.base)
                 item.preferredForwardBufferDuration = 12
                 player.replaceCurrentItem(with: item)
-                if variant == nil {
+                if variant == nil && settings == nil {
                     start = 0
                     end = min(30, recording.duration)
                     cursor = 0
@@ -240,12 +317,6 @@ struct ClipEditor: View {
     @ObservedObject var model: EncodeModel
     let close: () -> Void
     @StateObject private var session = ClipSession()
-    @ViewState private var address = ""
-    @ViewState private var profileID = ""
-    @ViewState private var zoom = 60.0
-    @ViewState private var jump = ""
-    @ViewState private var spokenCaptions = false
-    @ViewState private var captionWindow = CaptionWindow.halfSecond
     private let timer = Timer.publish(every: 0.1, on: .main, in: .common).autoconnect()
 
     private var profiles: [EncodeProfile] { model.profiles.filter { $0.fileExtension == "mp4" } }
@@ -253,16 +324,16 @@ struct ClipEditor: View {
     var body: some View {
         VStack(spacing: 12) {
             HStack {
-                TextField("Twitch VOD, YouTube video or HTTPS playlist URL", text: $address)
-                    .onChange(of: address) { _ in
-                        session.stop()
-                        session.variants = []
-                        session.selected = nil
-                    }
-                    .onSubmit { session.load(address) }
-                Button("Load") { session.load(address) }.disabled(address.isEmpty || session.loading)
+                TextField("Twitch VOD, YouTube video or HTTPS playlist URL", text: Binding(get: { session.address }, set: {
+                    guard $0 != session.address else { return }
+                    session.stop()
+                    session.variants = []
+                    session.selected = nil
+                    session.address = $0
+                })).onSubmit { session.load(session.address) }
+                Button("Load") { session.load(session.address) }.disabled(session.address.isEmpty || session.loading)
                 if let selected = session.selected {
-                    Picker("Source", selection: Binding(get: { selected }, set: { session.load(address, variant: $0) })) {
+                    Picker("Source", selection: Binding(get: { selected }, set: { session.load(session.address, variant: $0) })) {
                         ForEach(session.variants, id: \.self) { Text($0.label).tag($0) }
                     }.fixedSize()
                 }
@@ -270,6 +341,13 @@ struct ClipEditor: View {
             ZStack {
                 Color.black
                 ClipPlayer(player: session.player)
+                if let notice = session.notice {
+                    Text(notice).padding(8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                        .task(id: notice) {
+                            try? await Task.sleep(nanoseconds: 1_600_000_000)
+                            if !Task.isCancelled { session.notice = nil }
+                        }
+                }
                 if session.loading {
                     ProgressView("Loading playlist…").colorScheme(.dark)
                 } else if session.video == nil {
@@ -277,12 +355,12 @@ struct ClipEditor: View {
                 }
             }.frame(minHeight: 240)
             if let error = session.error { Text(error).foregroundStyle(.red) }
-            if let video = session.video {
+            if let video = session.video, !session.loading {
                 controls(video)
                 HStack(spacing: 16) {
-                    Toggle("Burn in spoken captions", isOn: $spokenCaptions)
-                    if spokenCaptions {
-                        CaptionWindowSlider(window: $captionWindow).frame(maxWidth: 260)
+                    Toggle("Burn in spoken captions", isOn: $session.spokenCaptions)
+                    if session.spokenCaptions {
+                        CaptionWindowSlider(window: $session.captionWindow).frame(maxWidth: 260)
                     }
                     Spacer()
                     Text("Transcribed on this Mac during export.").font(.caption).foregroundStyle(.secondary)
@@ -290,18 +368,24 @@ struct ClipEditor: View {
             }
             Divider()
             HStack {
-                Picker("Export", selection: $profileID) {
+                Picker("Export", selection: $session.profileID) {
                     ForEach(profiles) { Text($0.title).tag($0.id) }
-                }.frame(width: 230)
+                }.frame(width: 230).disabled(session.loading)
+                Spacer()
+                Button("Import Settings") { session.importSettings(from: .general, profiles: profiles.map(\.id)) }
+                    .help("Restore clip settings from the clipboard").disabled(session.loading)
+                Button("Export Settings") { session.exportSettings(to: .general) }
+                    .help("Copy settings including the original URL to the clipboard")
+                    .disabled(session.loading || session.video == nil || session.start >= session.end || profiles.isEmpty)
                 Spacer()
                 Button("Cancel", action: close).keyboardShortcut(.cancelAction)
                 Button(model.busy ? "Queue Clip" : "Export Clip") { export() }
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(session.video == nil || session.end <= session.start || model.cancelling || profiles.isEmpty)
+                    .disabled(session.loading || session.video == nil || session.end <= session.start || model.cancelling || profiles.isEmpty)
             }
         }
         .padding(16).frame(minWidth: 760, minHeight: 560)
-        .onAppear { profileID = profiles.first?.id ?? "" }
+        .onAppear { if session.profileID.isEmpty { session.profileID = profiles.first?.id ?? "" } }
         .onReceive(timer) { _ in session.tick() }
         .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { note in
             if let item = note.object as? AVPlayerItem, item === session.player.currentItem { session.restartLoop() }
@@ -324,7 +408,7 @@ struct ClipEditor: View {
                 Button("+1 s") { session.seek(session.cursor + 1) }
                 Text(clock(session.cursor)).fontWeight(.semibold)
                 Spacer()
-                TextField("HH:MM:SS", text: $jump).frame(width: 116).onSubmit { go(video) }
+                TextField("HH:MM:SS", text: $session.jump).frame(width: 116).onSubmit { go(video) }
                 Button("Go") { go(video) }
             }
             HStack {
@@ -332,13 +416,13 @@ struct ClipEditor: View {
                 ClipTimeline(session: session, duration: video.duration, span: nil)
             }.zIndex(2)
             HStack {
-                Picker("Zoom", selection: $zoom) {
+                Picker("Zoom", selection: $session.zoom) {
                     Text("5 s").tag(5.0)
                     Text("1 min").tag(60.0)
                     Text("5 min").tag(300.0)
                     Text("1 hr").tag(3600.0)
                 }.labelsHidden().frame(width: 78).help("Zoom around playhead")
-                ClipTimeline(session: session, duration: video.duration, span: zoom)
+                ClipTimeline(session: session, duration: video.duration, span: session.zoom)
             }.zIndex(1)
             HStack {
                 Button("Set In") { session.stopLoop(); session.start = session.cursor }.keyboardShortcut("i", modifiers: .command)
@@ -357,7 +441,7 @@ struct ClipEditor: View {
     }
 
     private func go(_ video: HLSVideo) {
-        let parts = jump.split(separator: ":", omittingEmptySubsequences: false)
+        let parts = session.jump.split(separator: ":", omittingEmptySubsequences: false)
         let numbers = parts.compactMap { Double($0) }
         let seconds = numbers.reduce(0) { $0 * 60 + $1 }
         guard parts.count == numbers.count, (1...3).contains(parts.count), seconds <= video.duration,
@@ -370,11 +454,11 @@ struct ClipEditor: View {
     }
 
     private func export() {
-        guard let video = session.video, let profile = profiles.first(where: { $0.id == profileID }) else { return }
+        guard let video = session.video, let profile = profiles.first(where: { $0.id == session.profileID }) else { return }
         do {
             let clip = try video.clip(from: session.start, to: session.end)
             let name = "Clip-" + clock(session.start).replacingOccurrences(of: ":", with: "-") + ".mp4"
-            let captions = spokenCaptions ? captionWindow : nil
+            let captions = session.spokenCaptions ? session.captionWindow : nil
             model.enqueue([URL(fileURLWithPath: name)], title: profile.title) { worker, _, destination, progress in
                 try worker.encodeClip(clip, profile: profile, destination: destination, captions: captions, progress: progress)
             }

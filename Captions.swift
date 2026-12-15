@@ -1,6 +1,6 @@
 import Foundation
 
-enum CaptionWindow: Int, CaseIterable {
+enum CaptionWindow: Int, CaseIterable, Codable {
     case ms25 = 25, ms125 = 125, ms250 = 250, halfSecond = 500, threeQuarters = 750
     case oneSecond = 1000, ms1500 = 1500, twoSeconds = 2000, threeSeconds = 3000
 

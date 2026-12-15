@@ -5,6 +5,8 @@ struct HLSVariant: Hashable {
     let label: String
     let bandwidth: Int
     var frameRate: Double? = nil
+    var formatID: String? = nil
+    var parentQuality: String? = nil
 }
 
 struct HLSVideo {
