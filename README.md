@@ -14,9 +14,16 @@ HLS rendition directly. Reload to refresh expired links. If the provider
 blocks extraction or offers no combined HLS stream, paste a direct playlist
 instead. Direct playlists never go through the Lambda. Choose the
 source rendition independently of the MP4 export preset. Drag **Recording**
-to jump anywhere, then use **Fine** for a 60-second window. Release to seek,
-or enter a time such as `17:42:03.500` and click **Go**. Use **⌘I** and **⌘O**
-to mark the current position; click either timestamp to revisit it.
+to jump anywhere, or enter a time such as `17:42:03.500` and click **Go**.
+The lower timeline zooms around the playhead (5 seconds to 1 hour).
+Hover briefly over either timeline for a thumbnail. Only the segment
+under the pointer and any required initialization file are fetched for it.
+
+Use **⌘I** and **⌘O** to set the marks, or drag the blue handles. Release
+to seek. Click a mark’s timestamp to revisit it. The frame buttons pause
+playback and use native stepping where available, otherwise the stream’s
+nominal frame interval. **Loop Clip** plays from In to Out repeatedly;
+pause, seek or change either mark to leave the loop.
 **⌘Return** queues the clip in ~/Screenshots.
 
 Preview streams through AVPlayer. Export fetches only overlapping segments

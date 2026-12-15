@@ -4,6 +4,7 @@ struct HLSVariant: Hashable {
     let url: URL
     let label: String
     let bandwidth: Int
+    var frameRate: Double? = nil
 }
 
 struct HLSVideo {
@@ -16,6 +17,11 @@ struct HLSVideo {
     }
     let segments: [Segment]
     var duration: Double { segments.last?.end ?? 0 }
+
+    func segment(at time: Double) -> Segment? {
+        guard time >= 0, time <= duration else { return nil }
+        return segments.last { $0.start <= time }
+    }
 
     func clip(from start: Double, to end: Double) throws -> HLSClip {
         guard start >= 0, end <= duration, end > start else {
@@ -91,7 +97,7 @@ enum HLS {
             guard !path.hasPrefix("#"), let rate = Int(a["BANDWIDTH"] ?? ""), rate > 0 else { continue }
             let title = a["RESOLUTION"] ?? "Stream"
             choices.append(HLSVariant(url: try source(path, relativeTo: base),
-                                      label: "\(title) · \(rate / 1000) kbps", bandwidth: rate))
+                                      label: "\(title) · \(rate / 1000) kbps", bandwidth: rate, frameRate: Double(a["FRAME-RATE"] ?? "")))
         }
         if choices.isEmpty {
             guard !lines.contains(where: { $0.hasPrefix("#EXT-X-STREAM-INF:") }) else {

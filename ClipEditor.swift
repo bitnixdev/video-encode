@@ -13,13 +13,13 @@ private struct ClipPlayer: NSViewRepresentable {
     func updateNSView(_ view: AVPlayerView, context: Context) {}
 }
 
-private func clock(_ seconds: Double) -> String {
+func clock(_ seconds: Double) -> String {
     let ms = Int((seconds * 1000).rounded())
     return String(format: "%02d:%02d:%02d.%03d", ms / 3600000, ms / 60000 % 60, ms / 1000 % 60, ms % 1000)
 }
 
 @MainActor
-private final class ClipSession: ObservableObject {
+final class ClipSession: ObservableObject {
     let player = AVPlayer()
     @Published var variants = [HLSVariant]()
     @Published var selected: HLSVariant?
@@ -31,6 +31,14 @@ private final class ClipSession: ObservableObject {
     @Published var end = 0.0
     @Published var dragging = false
     @Published var playing = false
+    @Published private(set) var looping = false
+    private var stepTask: Task<Void, Never>?
+    private var measuredFPS: Double?
+    private let cache: NSCache<NSURL, NSData> = {
+        let cache = NSCache<NSURL, NSData>()
+        cache.totalCostLimit = 32 * 1024 * 1024
+        return cache
+    }()
     private var seekGeneration = 0
     private var seeking = false
     private var pendingSeek = false
@@ -38,6 +46,10 @@ private final class ClipSession: ObservableObject {
     private var loadTask: Task<Void, Never>?
 
     func stop() {
+        stopLoop()
+        stepTask?.cancel()
+        measuredFPS = nil
+        cache.removeAllObjects()
         loadGeneration += 1
         loadTask?.cancel()
         player.pause()
@@ -108,7 +120,85 @@ private final class ClipSession: ObservableObject {
         }
     }
 
+    func inspect(_ segment: HLSVideo.Segment, at time: Double?) async throws -> Data {
+        let worker = Encoder()
+        return try await withTaskCancellationHandler {
+            try await Task.detached(priority: .userInitiated) { [cache] in
+                try worker.inspectSegment(segment, at: time, cache: cache)
+            }.value
+        } onCancel: {
+            worker.cancel()
+        }
+    }
+
+    func step(_ direction: Int) {
+        guard let segment = video?.segment(at: cursor) else { return }
+        pause()
+        if let item = player.currentItem, !seeking, !pendingSeek,
+           direction > 0 ? item.canStepForward : item.canStepBackward {
+            item.step(byCount: direction)
+            return
+        }
+        // HLS commonly reports canStepForward/Backward == false. Use the
+        // rendition's frame interval, probing just this segment if unknown.
+        if let fps = measuredFPS ?? selected?.frameRate, fps.isFinite, fps > 0 {
+            seek(cursor + Double(direction) / fps)
+            return
+        }
+        stepTask = Task {
+            if let data = try? await inspect(segment, at: nil), !Task.isCancelled {
+                let rate = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).first
+                let pair = rate?.split(separator: "/").compactMap { Double($0) } ?? []
+                if pair.count == 2, pair[0] > 0, pair[1] > 0 {
+                    measuredFPS = pair[0] / pair[1]
+                    seek(cursor + Double(direction) * pair[1] / pair[0])
+                    return
+                }
+            }
+            if !Task.isCancelled { error = "Could not determine this segment’s frame rate." }
+        }
+    }
+
+    func play() {
+        stepTask?.cancel()
+        player.play()
+    }
+
+    func pause() {
+        stepTask?.cancel()
+        stopLoop()
+        player.pause()
+        playing = false
+    }
+
+    func stopLoop() {
+        guard looping else { return }
+        looping = false
+        player.pause()
+        playing = false
+        player.currentItem?.forwardPlaybackEndTime = .invalid
+    }
+
+    func preview() {
+        guard let item = player.currentItem, end > start else { return }
+        pause()
+        looping = true
+        item.forwardPlaybackEndTime = CMTime(seconds: end, preferredTimescale: 60000)
+        restartLoop()
+    }
+
+    func restartLoop() {
+        guard looping else { return }
+        move(to: start)
+    }
+
     func seek(_ seconds: Double) {
+        stepTask?.cancel()
+        stopLoop()
+        move(to: seconds)
+    }
+
+    private func move(to seconds: Double) {
         guard let video else { return }
         cursor = min(video.duration, max(0, seconds))
         seekGeneration += 1
@@ -117,10 +207,14 @@ private final class ClipSession: ObservableObject {
         guard !pendingSeek else { return }
         seeking = true
         player.seek(to: CMTime(seconds: cursor, preferredTimescale: 60000),
-                    toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                    toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             DispatchQueue.main.async {
                 guard self?.seekGeneration == generation else { return }
                 self?.seeking = false
+                if self?.looping == true {
+                    if finished { self?.player.play() }
+                    else { self?.stopLoop() }
+                }
             }
         }
     }
@@ -128,15 +222,17 @@ private final class ClipSession: ObservableObject {
     func tick() {
         guard let video else { return }
         if player.currentItem?.status == .failed {
+            stopLoop()
             error = "Preview unavailable. Try another quality or reload the URL."
         }
-        playing = player.timeControlStatus != .paused
+        let active = player.timeControlStatus != .paused
+        if playing != active { playing = active }
         if pendingSeek {
-            if !dragging && player.currentItem?.status == .readyToPlay { seek(cursor) }
+            if !dragging && player.currentItem?.status == .readyToPlay { move(to: cursor) }
             return
         }
         let time = player.currentTime().seconds
-        if !dragging && !seeking && time.isFinite { cursor = min(video.duration, max(0, time)) }
+        if !dragging && !seeking && time.isFinite && time != cursor { cursor = min(video.duration, max(0, time)) }
     }
 }
 
@@ -146,7 +242,7 @@ struct ClipEditor: View {
     @StateObject private var session = ClipSession()
     @ViewState private var address = ""
     @ViewState private var profileID = ""
-    @ViewState private var detail: ClosedRange<Double>?
+    @ViewState private var zoom = 60.0
     @ViewState private var jump = ""
     private let timer = Timer.publish(every: 0.1, on: .main, in: .common).autoconnect()
 
@@ -195,67 +291,57 @@ struct ClipEditor: View {
         .padding(16).frame(minWidth: 760, minHeight: 560)
         .onAppear { profileID = profiles.first?.id ?? "" }
         .onReceive(timer) { _ in session.tick() }
+        .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { note in
+            if let item = note.object as? AVPlayerItem, item === session.player.currentItem { session.restartLoop() }
+        }
         .onDisappear { session.stop() }
     }
 
     private func controls(_ video: HLSVideo) -> some View {
-        let left = max(0, min(session.cursor - 30, video.duration - 60))
-        let window = detail ?? left...min(video.duration, left + 60)
-        return VStack(spacing: 8) {
+        VStack(spacing: 6) {
             HStack {
-                Button(session.playing ? "Pause" : "Play") {
-                    if session.playing { session.player.pause() } else { session.player.play() }
+                Button(session.playing || session.looping ? "Pause" : "Play") {
+                    if session.playing || session.looping { session.pause() }
+                    else { session.play() }
                 }.frame(width: 58)
                 Button("−1 s") { session.seek(session.cursor - 1) }
+                Button { session.step(-1) } label: { Image(systemName: "backward.frame.fill") }
+                    .help("Previous frame").accessibilityLabel("Previous frame")
+                Button { session.step(1) } label: { Image(systemName: "forward.frame.fill") }
+                    .help("Next frame").accessibilityLabel("Next frame")
                 Button("+1 s") { session.seek(session.cursor + 1) }
-                Text(clock(session.cursor) + " / " + clock(video.duration))
+                Text(clock(session.cursor)).fontWeight(.semibold)
                 Spacer()
                 TextField("HH:MM:SS", text: $jump).frame(width: 116).onSubmit { go(video) }
                 Button("Go") { go(video) }
             }
-            scrubber("Recording", 0...video.duration)
-            scrubber("Fine", window)
             HStack {
-                Button("Set In") { session.start = session.cursor }.keyboardShortcut("i", modifiers: .command)
+                Text("Recording").frame(width: 78, alignment: .leading)
+                ClipTimeline(session: session, duration: video.duration, span: nil)
+            }.zIndex(2)
+            HStack {
+                Picker("Zoom", selection: $zoom) {
+                    Text("5 s").tag(5.0)
+                    Text("1 min").tag(60.0)
+                    Text("5 min").tag(300.0)
+                    Text("1 hr").tag(3600.0)
+                }.labelsHidden().frame(width: 78).help("Zoom around playhead")
+                ClipTimeline(session: session, duration: video.duration, span: zoom)
+            }.zIndex(1)
+            HStack {
+                Button("Set In") { session.stopLoop(); session.start = session.cursor }.keyboardShortcut("i", modifiers: .command)
                 Button(clock(session.start)) { session.seek(session.start) }.buttonStyle(.link)
-                Button("Set Out") { session.end = session.cursor }.keyboardShortcut("o", modifiers: .command)
+                Button("Set Out") { session.stopLoop(); session.end = session.cursor }.keyboardShortcut("o", modifiers: .command)
                 Button(clock(session.end)) { session.seek(session.end) }.buttonStyle(.link)
                 Spacer()
                 Text(session.end > session.start ? "Clip  " + clock(session.end - session.start) : "Out must follow In")
+                Button {
+                    if session.looping { session.pause() } else { session.preview() }
+                } label: {
+                    Label(session.looping ? "Stop Loop" : "Loop Clip", systemImage: session.looping ? "stop.fill" : "repeat")
+                }.disabled(session.end <= session.start)
             }
         }.monospacedDigit()
-    }
-
-    private func scrubber(_ name: String, _ range: ClosedRange<Double>) -> some View {
-        HStack {
-            Text(name).frame(width: 72, alignment: .leading)
-            Text(clock(range.lowerBound))
-            Slider(value: Binding(get: { min(range.upperBound, max(range.lowerBound, session.cursor)) },
-                                  set: { session.cursor = $0 }),
-                   in: range, onEditingChanged: { editing in
-                session.dragging = editing
-                if editing {
-                    session.player.pause()
-                    detail = name == "Fine" ? range : nil
-                } else {
-                    detail = nil
-                    session.seek(session.cursor)
-                }
-            }).accessibilityLabel(name)
-                .overlay(alignment: .bottomLeading) {
-                    GeometryReader { proxy in
-                        let scale = proxy.size.width / (range.upperBound - range.lowerBound)
-                        let lo = max(range.lowerBound, session.start)
-                        let hi = min(range.upperBound, session.end)
-                        if hi > lo {
-                            Capsule().fill(Color.accentColor)
-                                .frame(width: max(2, (hi - lo) * scale), height: 3)
-                                .offset(x: (lo - range.lowerBound) * scale)
-                        }
-                    }.frame(height: 3).allowsHitTesting(false)
-                }
-            Text(clock(range.upperBound))
-        }.font(.callout).foregroundStyle(.secondary)
     }
 
     private func go(_ video: HLSVideo) {

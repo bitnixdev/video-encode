@@ -61,7 +61,7 @@ enum VODResolver {
             let fps = format.fps ?? 0
             let label = height > 0 ? "\(height)p" + (fps > 0 ? String(format: "%.0f", fps) : "") : format.format_id ?? "Original"
             let rate = Int(min(1_000_000, max(0, format.tbr ?? 0)))
-            variants.append((height, HLSVariant(url: url, label: label + (rate > 0 ? " · \(rate) kbps" : ""), bandwidth: rate * 1000)))
+            variants.append((height, HLSVariant(url: url, label: label + (rate > 0 ? " · \(rate) kbps" : ""), bandwidth: rate * 1000, frameRate: format.fps)))
         }
         guard !variants.isEmpty else {
             throw EncodeError.message("No compatible HLS video with embedded audio found. Try a direct playlist URL.")

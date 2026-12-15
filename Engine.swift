@@ -356,6 +356,42 @@ final class Encoder {
         return bytes
     }
 
+    // Decode a single, local segment. HLS assets don't normally expose
+    // AVAssetImageGenerator frames or AVPlayerItem frame stepping.
+    func inspectSegment(_ segment: HLSVideo.Segment, at time: Double?, cache: NSCache<NSURL, NSData>,
+                        read: ((URL) throws -> Data)? = nil) throws -> Data {
+        let fm = FileManager.default
+        let work = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: work, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: work) }
+        let local = work.appendingPathComponent("segment")
+        fm.createFile(atPath: local.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: local)
+        defer { try? handle.close() }
+        for url in [segment.initialization, segment.url].compactMap({ $0 }) {
+            try checkCancellation()
+            let key = url as NSURL
+            if let bytes = cache.object(forKey: key) {
+                try handle.write(contentsOf: bytes as Data)
+            } else {
+                let bytes = try (read ?? fetchPart)(url)
+                cache.setObject(bytes as NSData, forKey: key, cost: bytes.count)
+                try handle.write(contentsOf: bytes)
+            }
+        }
+        try handle.close()
+        let input = ["-v", "error", "-protocol_whitelist", "file", "-f",
+                     segment.initialization == nil ? "mpegts" : "mov", "-i", local.path]
+        guard let time else {
+            return try run(ffprobe, input + ["-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate",
+                                              "-of", "csv=p=0"], work: work)
+        }
+        let offset = max(0, min(time, segment.end - 0.1) - segment.start)
+        return try run(ffmpeg, input + ["-ss", String(offset), "-frames:v", "1", "-an", "-vf",
+                                         "scale=288:162:force_original_aspect_ratio=decrease", "-f", "image2pipe",
+                                         "-c:v", "mjpeg", "pipe:1"], work: work)
+    }
+
     func encodeClip(_ clip: HLSClip, profile: EncodeProfile, destination: URL,
                     read: ((URL) throws -> Data)? = nil,
                     progress: @escaping (String, Double) -> Void) throws -> URL {

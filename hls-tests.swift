@@ -71,6 +71,28 @@ struct ClipTests {
             .components(separatedBy: .newlines)
         let media = try HLS.media(lines, base: base)
         let clip = try media.clip(from: 4.25, to: 6.75)
+        let segment = media.segment(at: 4)!
+        precondition(segment.start == 4 && media.segment(at: media.duration)?.end == media.duration)
+        let cache = NSCache<NSURL, NSData>()
+        var fetched = [String]()
+        func load(_ url: URL) throws -> Data {
+            fetched.append(url.lastPathComponent)
+            return try Data(contentsOf: folder.appendingPathComponent(url.lastPathComponent))
+        }
+        let abandoned = Encoder()
+        do {
+            _ = try abandoned.inspectSegment(segment, at: 4.5, cache: NSCache()) { url in
+                abandoned.cancel()
+                return try Data(contentsOf: folder.appendingPathComponent(url.lastPathComponent))
+            }
+            preconditionFailure("Cancelled hover returned an image")
+        } catch EncodeError.cancelled {}
+        let probe = Encoder()
+        let image = try probe.inspectSegment(segment, at: 4.5, cache: cache, read: load)
+        precondition(image.starts(with: [0xff, 0xd8]) && image.count > 1000)
+        let fps = try probe.inspectSegment(segment, at: nil, cache: cache, read: load)
+        precondition(String(decoding: fps, as: UTF8.self).hasPrefix("30/1"))
+        precondition(fetched == (clip.fragmented ? ["init.mp4", "media2.m4s"] : ["media2.ts"]))
         let profile = EncodeProfile(id: "clip", title: "Clip", detail: "", height: 180, byteLimit: nil, preset: "fast")
         let cancelled = Encoder()
         var reads = 0
