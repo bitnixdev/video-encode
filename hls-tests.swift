@@ -15,6 +15,24 @@ struct ClipTests {
             let lookup = try VODResolver.request(for: HLS.source(link))
             precondition(lookup?.absoluteString == "https://a7sovyxb55dc4kkbojls7yxgby0fvvci.lambda-url.us-west-2.on.aws/\(expected)")
         }
+        for (link, seconds) in [
+            ("https://www.twitch.tv/videos/2958753926?t=6h49m20s", 24560.0),
+            ("https://www.youtube.com/watch?v=ab-Def_12Q4&t=24560", 24560),
+            ("https://youtu.be/ab-Def_12Q4?si=share&t=90s", 90),
+            ("https://www.youtube.com/embed/ab-Def_12Q4?start=72", 72),
+            ("https://youtu.be/ab-Def_12Q4#t=1m2.5s", 62.5),
+            ("https://youtu.be/ab-Def_12Q4#share&t=2m10s&x=1", 130),
+            ("https://www.twitch.tv/videos/2958753926?t=1h5s", 3605)
+        ] {
+            let url = try HLS.source(link)
+            precondition(VODResolver.timestamp(in: url) == seconds)
+            let request = try VODResolver.request(for: url)
+            precondition(request != nil && request?.query == nil && request?.fragment == nil)
+        }
+        for invalid in ["", "NaN", "-1", "1h2h", "2m30sX", "10s2m", "1e99", "5h-1m"] {
+            let url = try HLS.source("https://www.twitch.tv/videos/2958753926?t=" + invalid)
+            precondition(VODResolver.timestamp(in: url) == nil)
+        }
         for path in ["www.twitch.tv/videos/not-an-id", "www.youtube.com/watch?v=bad%2Fpart123", "youtu.be/short"] {
             do {
                 _ = try VODResolver.request(for: HLS.source("https://" + path))
@@ -49,6 +67,10 @@ struct ClipTests {
         precondition(choices.first?.url.absoluteString == "https://video.example/high.m3u8?sig=a%2Fb")
         precondition(choices.last!.label.contains("640x360"))
         let day = try HLS.media((0..<14400).flatMap { ["#EXTINF:6,", "\($0).ts"] } + ["#EXT-X-ENDLIST"], base: base)
+        precondition(day.initialSelection(at: 24560) == 24560...24590)
+        precondition(day.initialSelection(at: 86395) == 86395...86400)
+        precondition(day.initialSelection(at: 86400) == 0...30)
+        precondition(day.initialSelection(at: 100000) == 0...30)
         for index in Array(stride(from: 0, to: 14400, by: 137)) + [14399] {
             let start = Double(index * 6)
             let clip = try day.clip(from: start + 0.25, to: start + 6)

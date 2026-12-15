@@ -30,6 +30,32 @@ enum VODResolver {
         return endpoint.appendingPathComponent(service).appendingPathComponent(id)
     }
 
+    // Parse the original share link locally, never the signed playlist URL.
+    static func timestamp(in url: URL) -> Double? {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        let items = parts.queryItems ?? []
+        let fragment = parts.fragment?.split(separator: "&").first { $0.hasPrefix("t=") }
+            .map { String($0.dropFirst(2)) }
+        guard let value = items.first(where: { $0.name == "t" })?.value
+                ?? items.first(where: { $0.name == "start" })?.value ?? fragment,
+              !value.isEmpty, value.utf8.count <= 32 else { return nil }
+        if value.range(of: #"^[0-9]+(?:\.[0-9]+)?\z"#, options: .regularExpression) != nil {
+            return Double(value)
+        }
+        guard value.range(of: #"^(?:[0-9]+h)?(?:[0-9]+m)?(?:[0-9]+(?:\.[0-9]+)?s)?\z"#,
+                          options: .regularExpression) != nil else { return nil }
+        var remaining = value[...]
+        var seconds = 0.0
+        for (unit, scale) in [("h", 3600.0), ("m", 60.0), ("s", 1.0)] {
+            if let index = remaining.firstIndex(of: Character(unit)) {
+                guard let amount = Double(remaining[..<index]) else { return nil }
+                seconds += amount * scale
+                remaining = remaining[remaining.index(after: index)...]
+            }
+        }
+        return seconds
+    }
+
     private struct Response: Decodable {
         let formats: [Format]?
         let is_live: Bool?

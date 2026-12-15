@@ -13,7 +13,14 @@ the service and video ID to the ytdlpapi Lambda, then streams a compatible
 HLS rendition directly. Reload to refresh expired links. If the provider
 blocks extraction or offers no combined HLS stream, paste a direct playlist
 instead. Direct playlists never go through the Lambda. Choose the
-source rendition independently of the MP4 export preset. Drag **Recording**
+source rendition independently of the MP4 export preset.
+
+Twitch and YouTube links with a timestamp (such as `?t=6h49m20s`,
+`&t=24560`, `?start=24560` or `#t=2m10s`) open at that time, with In
+at the playhead and Out 30 seconds later or at the end of the recording.
+Changing quality or importing settings preserves the edited marks.
+
+Drag **Recording**
 to jump anywhere, or enter a time such as `17:42:03.500` and click **Go**.
 The lower timeline zooms around the playhead (5 seconds to 1 hour).
 Hover briefly over either timeline for a thumbnail. Only the segment

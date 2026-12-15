@@ -124,9 +124,11 @@ final class ClipSession: ObservableObject {
             do {
                 let url = try variant?.url ?? HLS.source(address.trimmingCharacters(in: .whitespacesAndNewlines))
                 var source = url
+                var initialTime = 0.0
                 var nextVariants = variant == nil ? [] : variants
                 var nextSelection = variant
                 if variant == nil, let request = try VODResolver.request(for: url) {
+                    if settings == nil { initialTime = VODResolver.timestamp(in: url) ?? 0 }
                     let choices = try await VODResolver.resolve(request)
                     try checkCurrent()
                     guard let choice = try settings?.select(choices, resolver: true) ?? choices.first else { return }
@@ -183,9 +185,14 @@ final class ClipSession: ObservableObject {
                 item.preferredForwardBufferDuration = 12
                 player.replaceCurrentItem(with: item)
                 if variant == nil && settings == nil {
-                    start = 0
-                    end = min(30, recording.duration)
-                    cursor = 0
+                    let range = recording.initialSelection(at: initialTime)
+                    if range.lowerBound != initialTime {
+                        error = "The link’s timestamp is past the end of this recording. Starting at 00:00."
+                    }
+                    start = range.lowerBound
+                    end = range.upperBound
+                    jump = start > 0 ? clock(start) : ""
+                    seek(start)
                 } else {
                     start = min(start, recording.duration)
                     end = min(end, recording.duration)

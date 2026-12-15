@@ -21,6 +21,11 @@ struct HLSVideo {
     let segments: [Segment]
     var duration: Double { segments.last?.end ?? 0 }
 
+    func initialSelection(at time: Double) -> ClosedRange<Double> {
+        let start = time > 0 && time < duration ? time : 0
+        return start...min(start + 30, duration)
+    }
+
     func segment(at time: Double) -> Segment? {
         guard time >= 0, time <= duration else { return nil }
         return segments.last { $0.start <= time }
