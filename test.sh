@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 engine=(WordBoundaries.swift SpeechCue.swift Captions.swift LocalSpeech.swift AudioCard.swift HLS.swift VODResolver.swift Engine.swift)
-swiftc -swift-version 5 "${engine[@]}" ClipSettings.swift AudioPreview.swift ClipPreview.swift hls-tests.swift -o "$work/hls-tests"
+swiftc "$@" -swift-version 5 "${engine[@]}" ClipSettings.swift AudioPreview.swift ClipPreview.swift hls-tests.swift -o "$work/hls-tests"
 for format in mpegts fmp4; do
   mkdir "$work/$format"
   ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=320x240:rate=30 -f lavfi -i sine=frequency=440 \
@@ -18,17 +18,17 @@ for format in mpegts fmp4; do
   ffprobe -v error -select_streams a -show_entries stream=codec_name -of csv=p=0 "$clip" | grep -qx aac
   ffprobe -v error -select_streams v -show_entries stream=duration -of csv=p=0 "$clip" | awk '{exit !($1 >= 2.46 && $1 <= 2.54)}'
 done
-swiftc -swift-version 5 "${engine[@]}" ProfileStore.swift tests.swift -o "$work/tests"
-swiftc -swift-version 5 "${engine[@]}" ProfileStore.swift profile-tests.swift -o "$work/profile-tests"
+swiftc "$@" -swift-version 5 "${engine[@]}" ProfileStore.swift tests.swift -o "$work/tests"
+swiftc "$@" -swift-version 5 "${engine[@]}" ProfileStore.swift profile-tests.swift -o "$work/profile-tests"
 "$work/profile-tests"
-swiftc -swift-version 5 "${engine[@]}" ProfileStore.swift EncodeModel.swift queue-tests.swift -o "$work/queue-tests"
+swiftc "$@" -swift-version 5 "${engine[@]}" ProfileStore.swift EncodeModel.swift queue-tests.swift -o "$work/queue-tests"
 "$work/queue-tests"
 ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=320x240:rate=30 -f lavfi -i sine=frequency=440 -t 8 -c:v libx264 -c:a aac "$work/with audio.mov"
 ffmpeg -nostdin -v error -f lavfi -i testsrc=size=321x241:rate=15 -t 1 -c:v ffv1 "$work/silent odd.mkv"
 ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=640x720:rate=30 -t 2 -c:v libx264 "$work/portrait.mov"
 "$work/tests" "$work/with audio.mov" "$work/silent odd.mkv" "$work/portrait.mov"
 
-swiftc -swift-version 5 "${engine[@]}" audio-tests.swift -o "$work/audio-tests"
+swiftc "$@" -swift-version 5 "${engine[@]}" audio-tests.swift -o "$work/audio-tests"
 ffmpeg -v error -f lavfi -i sine=duration=3 -c:a flac "$work/track.flac"
 ffmpeg -v error -f lavfi -i color=red:s=300x100 -frames:v 1 "$work/banner.png"
 ffmpeg -v error -f lavfi -i color=blue:s=100x100 -frames:v 1 "$work/photo.png"
@@ -75,5 +75,5 @@ pixel "$banner" 2 720 636 | awk '{exit !($1 > 220)}'               # advancing f
 pixel "$plain" 2 720 636 | awk '{exit !($1 < 10 && $2 < 10 && $3 < 10)}'
 pixel "$cover" 0 350 360 | awk '{exit !($3 > 200 && $1 < 30)}'
 echo "PASS audio card layouts, streams, duration, playback bar, and cleanup"
-swiftc -swift-version 5 "${engine[@]}" AudioPreview.swift preview-tests.swift -o "$work/preview-tests"
+swiftc "$@" -swift-version 5 "${engine[@]}" AudioPreview.swift preview-tests.swift -o "$work/preview-tests"
 "$work/preview-tests" "$work/track.flac"

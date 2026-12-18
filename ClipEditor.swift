@@ -399,7 +399,7 @@ private struct CaptionReview: View {
                         .listRowBackground(index == current ? Color.accentColor.opacity(0.25) : Color.clear)
                 }
                 .listStyle(.plain).frame(width: 244)
-                .onChange(of: current) { index in
+                .onChange(of: current) { _, index in
                     if let index, session.playing { reader.scrollTo(index, anchor: .center) }
                 }
                 .onAppear {
@@ -554,8 +554,8 @@ struct ClipEditor: View {
         .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification)) { note in
             if let item = note.object as? AVPlayerItem, item === session.player.currentItem { session.restartLoop() }
         }
-        .onChange(of: session.video?.id) { _ in preview.stop() }
-        .onChange(of: session.captionWindow) { preview.regroup($0) }
+        .onChange(of: session.video?.id) { preview.stop() }
+        .onChange(of: session.captionWindow) { _, window in preview.regroup(window) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in preview.stop() }
         .onDisappear { preview.stop(); session.stop() }
     }

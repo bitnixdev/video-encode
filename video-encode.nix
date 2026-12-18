@@ -33,15 +33,19 @@ in
     src = ./.;
     nativeBuildInputs = [swift swiftpm];
     nativeCheckInputs = [ffmpeg gifski];
+    # Swift defaults to the build host's OS version, not the SDK deployment target.
+    swiftTarget = "${stdenv.hostPlatform.darwinArch}-apple-macosx${stdenv.hostPlatform.darwinMinVersion}";
+    # cc-wrapper compares the native versioned macosx triple literally with apple-darwin.
+    NIX_CC_WRAPPER_SUPPRESS_TARGET_WARNING = 1;
     doCheck = true;
     checkPhase = ''
       runHook preCheck
-      bash test.sh
+      bash test.sh -target "$swiftTarget"
       runHook postCheck
     '';
     buildPhase = ''
       runHook preBuild
-      swiftc -swift-version 5 -O WordBoundaries.swift SpeechCue.swift Captions.swift LocalSpeech.swift AudioCard.swift AudioPreview.swift AudioEditor.swift HLS.swift VODResolver.swift ClipTimeline.swift ClipSettings.swift ClipPreview.swift ClipEditor.swift Engine.swift ProfileStore.swift EncodeModel.swift main.swift -o video-encode
+      swiftc -target "$swiftTarget" -swift-version 5 -O WordBoundaries.swift SpeechCue.swift Captions.swift LocalSpeech.swift AudioCard.swift AudioPreview.swift AudioEditor.swift HLS.swift VODResolver.swift ClipTimeline.swift ClipSettings.swift ClipPreview.swift ClipEditor.swift Engine.swift ProfileStore.swift EncodeModel.swift main.swift -o video-encode
       runHook postBuild
     '';
     installPhase = ''
@@ -49,7 +53,8 @@ in
       app="$out/Applications/Video Encode.app/Contents"
       mkdir -p "$app/MacOS" "$app/Resources" "$out/bin"
       cp video-encode "$app/MacOS/video-encode"
-      cp Info.plist "$app/Info.plist"
+      substitute Info.plist "$app/Info.plist" \
+        --replace-fail '@minimumSystemVersion@' '${stdenv.hostPlatform.darwinMinVersion}'
       ln -s ${speechFile}/bin/transcribe-file "$app/Resources/transcribe-file"
       cp profiles.json "$app/Resources/profiles.json"
       ln -s ${ffmpeg}/bin/ffmpeg "$app/Resources/ffmpeg"
